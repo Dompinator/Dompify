@@ -24,9 +24,22 @@ export interface UserProfile {
   channelCount: number;
   totalPlays: number;
   totalStreams: number;
+  isBanned?: boolean;
+  banMessage?: string;
+  banExpiresAtMs?: number; // 0 = Infinite ban until unbanned
   isStarterDemo?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+export interface UserWarning {
+  id: string;
+  userId: string;
+  message: string;
+  issuedBy: string;
+  dismissed: boolean;
+  createdAtMs: number;
+  dismissedAtMs?: number;
 }
 
 export interface RadioChannel {

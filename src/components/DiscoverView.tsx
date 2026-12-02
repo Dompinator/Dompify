@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { Crown, Headphones, Heart, Mic, Play, Radio, Search, Sliders, Users } from 'lucide-react';
+import { Ban, Crown, Headphones, Heart, Mic, Play, Radio, Search, Sliders, Trash2, Users } from 'lucide-react';
 import { RDS_IMAGES } from '../lib/assets';
 import { formatDuration } from '../lib/cooldowns';
 import { computeUniversalSyncState } from '../lib/universalSync';
+import { isUserCurrentlyBanned } from '../services/rdsService';
 import { GENRE_FILTER_OPTIONS, type AudioTrack, type PlaylistItem, type Podcast, type RadioChannel, type UserProfile } from '../types/rds';
 import { ChannelShieldCover } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
@@ -17,10 +18,12 @@ interface DiscoverViewProps {
   tracksById: Record<string, AudioTrack>;
   activeChannelId: string | null;
   favoriteChannelIds: Set<string>;
+  viewerIsDompinator?: boolean;
   nowMs: number;
   onTuneIn: (channel: RadioChannel) => void;
   onToggleFavorite: (channel: RadioChannel) => void;
   onOpenChannelMenu: (channel: RadioChannel) => void;
+  onRequestDeleteChannel?: (channel: RadioChannel) => void;
   onOpenUserProfile: (user: UserProfile) => void;
   onPlayPodcast: (podcast: Podcast) => void;
   onCreateChannelClick: () => void;
@@ -35,10 +38,12 @@ export function DiscoverView({
   tracksById,
   activeChannelId,
   favoriteChannelIds,
+  viewerIsDompinator = false,
   nowMs,
   onTuneIn,
   onToggleFavorite,
   onOpenChannelMenu,
+  onRequestDeleteChannel,
   onOpenUserProfile,
   onPlayPodcast,
   onCreateChannelClick,
@@ -356,6 +361,18 @@ export function DiscoverView({
                         <Play className="w-3.5 h-3.5" />
                         {isTuned ? 'Tuned In' : 'Tune In'}
                       </button>
+
+                      {viewerIsDompinator && !ch.isStarterDemo && onRequestDeleteChannel && (
+                        <button
+                          type="button"
+                          onClick={() => onRequestDeleteChannel(ch)}
+                          title={`Delete ${ch.name}`}
+                          aria-label={`Delete ${ch.name}`}
+                          className="inline-flex items-center justify-center p-2 rounded-lg border border-red-500/30 text-red-300 hover:bg-red-950/50 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </article>
@@ -392,6 +409,12 @@ export function DiscoverView({
                       </span>
                       {u.planTier === 'pro' && (
                         <Crown className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      )}
+                      {isUserCurrentlyBanned(u, nowMs) && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/35 text-[10px] font-semibold text-red-300 shrink-0">
+                          <Ban className="w-2.5 h-2.5" />
+                          BANNED
+                        </span>
                       )}
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5 font-mono tabular-nums">

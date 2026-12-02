@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Play, Plus, Search } from 'lucide-react';
+import { Play, Plus, Search, Trash2 } from 'lucide-react';
 import { formatDuration } from '../lib/cooldowns';
 import type { AudioTrack, RadioChannel } from '../types/rds';
 import { SongCoverArt } from './HexShieldArt';
@@ -8,8 +8,11 @@ interface SongBrowserViewProps {
   publicSongs: AudioTrack[];
   myChannels: RadioChannel[];
   activeTrackId: string | null;
+  currentUserId?: string | null;
+  viewerIsDompinator?: boolean;
   onPlaySong: (track: AudioTrack) => void;
   onOpenSongMenu: (track: AudioTrack) => void;
+  onRequestDeleteSong?: (track: AudioTrack) => void;
   onAddSongToChannel: (channel: RadioChannel, track: AudioTrack) => Promise<void>;
 }
 
@@ -17,8 +20,11 @@ export function SongBrowserView({
   publicSongs,
   myChannels,
   activeTrackId,
+  currentUserId = null,
+  viewerIsDompinator = false,
   onPlaySong,
   onOpenSongMenu,
+  onRequestDeleteSong,
   onAddSongToChannel,
 }: SongBrowserViewProps) {
   const [queryText, setQueryText] = useState('');
@@ -197,6 +203,20 @@ export function SongBrowserView({
                           <Plus className="w-3 h-3" />
                           Use in Radio
                         </button>
+                        {(viewerIsDompinator || (currentUserId && song.ownerId === currentUserId)) &&
+                          !song.isStarterDemo &&
+                          onRequestDeleteSong && (
+                            <button
+                              type="button"
+                              onClick={() => onRequestDeleteSong(song)}
+                              title={`Delete ${song.title}`}
+                              aria-label={`Delete ${song.title}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-red-500/30 text-red-300 hover:bg-red-950/50 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer transition"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Delete
+                            </button>
+                          )}
                       </div>
                     </td>
                   </tr>

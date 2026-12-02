@@ -1,7 +1,9 @@
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signOut,
   updateProfile,
   type User,
 } from 'firebase/auth';
@@ -21,6 +23,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -56,6 +59,7 @@ import {
   type TrackKind,
   type TrackVisibility,
   type UserProfile,
+  type UserWarning,
 } from '../types/rds';
 
 function tsToMs(val: unknown): number {
@@ -125,9 +129,39 @@ function mapUserDoc(uid: string, d: Record<string, unknown>): UserProfile {
     channelCount: Number(d.channelCount || 0),
     totalPlays: Number(d.totalPlays || 0),
     totalStreams: Number(d.totalStreams || 0),
+    isBanned: Boolean(d.isBanned),
+    banMessage: d.banMessage ? String(d.banMessage) : '',
+    banExpiresAtMs: Number(d.banExpiresAtMs || 0),
     createdAtMs: tsToMs(d.createdAt),
     updatedAtMs: tsToMs(d.updatedAt),
   };
+}
+
+export function isUserCurrentlyBanned(
+  profile: UserProfile | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (!profile?.isBanned) return false;
+  const expiresAt = Number(profile.banExpiresAtMs || 0);
+  if (expiresAt === 0) return true; // Infinite ban until unbanned
+  return nowMs < expiresAt;
+}
+
+export async function checkAndEnforceRemovedAccount(user: User): Promise<boolean> {
+  try {
+    const removedSnap = await getDoc(doc(db, 'removedAccounts', user.uid));
+    if (removedSnap.exists()) {
+      try {
+        await deleteUser(user);
+      } catch {
+        await signOut(auth);
+      }
+      return true;
+    }
+  } catch {
+    // Non-fatal check
+  }
+  return false;
 }
 
 export async function signInWithEmailPassword(email: string, password: string): Promise<User> {
@@ -170,6 +204,11 @@ export async function ensureUserProfile(
 ): Promise<UserProfile> {
   const path = `users/${user.uid}`;
   try {
+    const isRemoved = await checkAndEnforceRemovedAccount(user);
+    if (isRemoved) {
+      throw new Error('This account has been permanently removed.');
+    }
+
     const ref = doc(db, 'users', user.uid);
     const snap = await getDoc(ref);
     if (snap.exists()) {
@@ -244,6 +283,9 @@ export async function ensureUserProfile(
       updatedAtMs: Date.now(),
     };
   } catch (error) {
+    if (error instanceof Error && error.message.includes('permanently removed')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -691,26 +733,126 @@ export async function toggleChannelAdsActive(
   }
 }
 
-export async function deleteRadioChannel(profile: UserProfile, channel: RadioChannel): Promise<void> {
+async function commitDeletesChunked(refs: DocumentReference[]): Promise<void> {
+  const CHUNK_LIMIT = 400;
+  for (let start = 0; start < refs.length; start += CHUNK_LIMIT) {
+    const batch = writeBatch(db);
+    const slice = refs.slice(start, start + CHUNK_LIMIT);
+    for (const r of slice) {
+      batch.delete(r);
+    }
+    await batch.commit();
+  }
+}
+
+export async function deleteRadioChannel(
+  _actorProfile: UserProfile | null,
+  channel: RadioChannel
+): Promise<void> {
   const path = `channels/${channel.id}`;
   try {
-    const playlistSnap = await getDocs(collection(db, 'channels', channel.id, 'playlistItems'));
+    const [playlistSnap, listenersSnap, ownerSnap, channelTracksSnap] = await Promise.all([
+      getDocs(collection(db, 'channels', channel.id, 'playlistItems')),
+      getDocs(collection(db, 'channels', channel.id, 'listeners')),
+      getDoc(doc(db, 'users', channel.ownerId)),
+      getDocs(query(collection(db, 'tracks'), where('channelId', '==', channel.id))),
+    ]);
+
     const freqKey = normalizeFrequencyKey(channel.frequency);
     const freqSnap = freqKey ? await getDoc(doc(db, 'frequencies', freqKey)) : null;
 
-    const batch = writeBatch(db);
-    for (const item of playlistSnap.docs) {
-      batch.delete(item.ref);
+    // Clean up channel-only tracks (including talk segments) & their chunks
+    const subRefs: DocumentReference[] = [];
+    for (const item of playlistSnap.docs) subRefs.push(item.ref);
+    for (const listener of listenersSnap.docs) subRefs.push(listener.ref);
+
+    const deletedTrackIds: string[] = [];
+    for (const tDoc of channelTracksSnap.docs) {
+      if (tDoc.data().visibility !== 'public') {
+        const chunksSnap = await getDocs(collection(db, 'tracks', tDoc.id, 'chunks'));
+        for (const c of chunksSnap.docs) subRefs.push(c.ref);
+        subRefs.push(tDoc.ref);
+        deletedTrackIds.push(tDoc.id);
+      }
     }
+
+    if (subRefs.length > 0) {
+      await commitDeletesChunked(subRefs);
+    }
+
+    const finalBatch = writeBatch(db);
     if (freqSnap?.exists() && freqSnap.data().channelId === channel.id) {
-      batch.delete(freqSnap.ref);
+      finalBatch.delete(freqSnap.ref);
     }
-    batch.delete(doc(db, 'channels', channel.id));
-    batch.update(doc(db, 'users', profile.uid), {
-      channelCount: Math.max(0, profile.channelCount - 1),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
+    finalBatch.delete(doc(db, 'channels', channel.id));
+    if (ownerSnap.exists()) {
+      const currentCount = Number(ownerSnap.data().channelCount || 0);
+      if (currentCount > 0) {
+        finalBatch.update(ownerSnap.ref, {
+          channelCount: currentCount - 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await finalBatch.commit();
+
+    for (const tid of deletedTrackIds) {
+      await deleteLocalAudioBlob(tid);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteAudioTrack(track: AudioTrack): Promise<void> {
+  const path = `tracks/${track.id}`;
+  try {
+    const delRefs: DocumentReference[] = [];
+    const chunksSnap = await getDocs(collection(db, 'tracks', track.id, 'chunks'));
+    for (const c of chunksSnap.docs) delRefs.push(c.ref);
+
+    // Clean up playlist references inside the track's own channel & owner's channels
+    const candidateChannelIds = new Set<string>();
+    if (track.channelId && track.channelId !== 'profile') {
+      candidateChannelIds.add(track.channelId);
+    }
+    if (track.ownerId) {
+      const ownerChannelsSnap = await getDocs(
+        query(collection(db, 'channels'), where('ownerId', '==', track.ownerId))
+      );
+      ownerChannelsSnap.docs.forEach((c) => candidateChannelIds.add(c.id));
+    }
+
+    for (const chId of candidateChannelIds) {
+      try {
+        const chSnap = await getDoc(doc(db, 'channels', chId));
+        if (!chSnap.exists()) continue;
+        const chData = chSnap.data();
+        const itemsSnap = await getDocs(
+          query(collection(db, 'channels', chId, 'playlistItems'), where('trackId', '==', track.id))
+        );
+        if (!itemsSnap.empty) {
+          let removedSongs = 0;
+          let removedTalks = 0;
+          for (const it of itemsSnap.docs) {
+            delRefs.push(it.ref);
+            if (it.data().kind === 'talk') removedTalks += 1;
+            else removedSongs += 1;
+          }
+          await updateDoc(doc(db, 'channels', chId), {
+            songCount: Math.max(0, Number(chData.songCount || 0) - removedSongs),
+            talkCount: Math.max(0, Number(chData.talkCount || 0) - removedTalks),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Skip channels where cleanup is unnecessary
+      }
+    }
+
+    delRefs.push(doc(db, 'tracks', track.id));
+    await commitDeletesChunked(delRefs);
+    await deleteLocalAudioBlob(track.id);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1379,5 +1521,200 @@ export async function setFavoriteChannel(
     }
   } catch (error) {
     handleFirestoreError(error, isFavorite ? OperationType.CREATE : OperationType.DELETE, path);
+  }
+}
+
+// ---------- Admin Moderation: Warnings, Bans, Unbans, Permanent Account Removal ----------
+
+export async function sendUserWarning(
+  targetUid: string,
+  message: string,
+  issuedBy: string
+): Promise<void> {
+  const cleanMsg = message.trim().slice(0, 500);
+  if (!cleanMsg) {
+    throw new Error('Enter a warning message first.');
+  }
+  const warningId = makeId('warn');
+  const path = `users/${targetUid}/warnings/${warningId}`;
+  try {
+    await setDoc(doc(db, 'users', targetUid, 'warnings', warningId), {
+      id: warningId,
+      userId: targetUid,
+      message: cleanMsg,
+      issuedBy: issuedBy.trim().slice(0, 80) || 'Dompinator',
+      dismissed: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeMyActiveWarnings(
+  uid: string,
+  onData: (warnings: UserWarning[]) => void
+): Unsubscribe {
+  const path = `users/${uid}/warnings`;
+  const q = query(
+    collection(db, 'users', uid, 'warnings'),
+    where('userId', '==', uid),
+    where('dismissed', '==', false)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: UserWarning[] = snap.docs
+        .map((d) => {
+          const raw = d.data();
+          return {
+            id: d.id,
+            userId: String(raw.userId || uid),
+            message: String(raw.message || ''),
+            issuedBy: String(raw.issuedBy || 'Dompinator'),
+            dismissed: Boolean(raw.dismissed),
+            createdAtMs: tsToMs(raw.createdAt),
+            dismissedAtMs: raw.dismissedAt ? tsToMs(raw.dismissedAt) : undefined,
+          };
+        })
+        .sort((a, b) => a.createdAtMs - b.createdAtMs);
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function dismissUserWarning(uid: string, warningId: string): Promise<void> {
+  const path = `users/${uid}/warnings/${warningId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'warnings', warningId), {
+      dismissed: true,
+      dismissedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function banUserAccount(
+  targetUid: string,
+  banMessage: string,
+  durationMinutes: number | null
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  const cleanMsg =
+    banMessage.trim().slice(0, 500) || 'Your account has been banned by an administrator.';
+  const banExpiresAtMs =
+    durationMinutes === null || durationMinutes <= 0
+      ? 0
+      : Date.now() + Math.round(durationMinutes * 60 * 1000);
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      isBanned: true,
+      banMessage: cleanMsg,
+      banExpiresAtMs,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function unbanUserAccount(targetUid: string): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    await updateDoc(doc(db, 'users', targetUid), {
+      isBanned: false,
+      banMessage: '',
+      banExpiresAtMs: 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function clearExpiredBan(uid: string): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      isBanned: false,
+      banMessage: '',
+      banExpiresAtMs: 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal auto-clear
+  }
+}
+
+export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise<void> {
+  const path = `users/${targetUser.uid}`;
+  try {
+    const [channelsSnap, tracksSnap, favsSnap, warnsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'channels'), where('ownerId', '==', targetUser.uid))),
+      getDocs(query(collection(db, 'tracks'), where('ownerId', '==', targetUser.uid))),
+      getDocs(collection(db, 'users', targetUser.uid, 'favorites')),
+      getDocs(collection(db, 'users', targetUser.uid, 'warnings')),
+    ]);
+
+    const refsToDelete: DocumentReference[] = [];
+    const deletedTrackIds: string[] = [];
+
+    for (const chDoc of channelsSnap.docs) {
+      const [plSnap, lsSnap] = await Promise.all([
+        getDocs(collection(db, 'channels', chDoc.id, 'playlistItems')),
+        getDocs(collection(db, 'channels', chDoc.id, 'listeners')),
+      ]);
+      plSnap.docs.forEach((d) => refsToDelete.push(d.ref));
+      lsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
+
+      const freqKey = normalizeFrequencyKey(String(chDoc.data().frequency || ''));
+      if (freqKey) {
+        const freqSnap = await getDoc(doc(db, 'frequencies', freqKey));
+        if (freqSnap.exists() && freqSnap.data().channelId === chDoc.id) {
+          refsToDelete.push(freqSnap.ref);
+        }
+      }
+    }
+
+    for (const tDoc of tracksSnap.docs) {
+      const chunksSnap = await getDocs(collection(db, 'tracks', tDoc.id, 'chunks'));
+      chunksSnap.docs.forEach((c) => refsToDelete.push(c.ref));
+      refsToDelete.push(tDoc.ref);
+      deletedTrackIds.push(tDoc.id);
+    }
+
+    favsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
+    warnsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
+
+    if (targetUser.username) {
+      const unameSnap = await getDoc(doc(db, 'usernames', targetUser.username.toLowerCase()));
+      if (unameSnap.exists() && unameSnap.data().uid === targetUser.uid) {
+        refsToDelete.push(unameSnap.ref);
+      }
+    }
+
+    if (refsToDelete.length > 0) {
+      await commitDeletesChunked(refsToDelete);
+    }
+
+    // Write tombstone + delete user doc & owned channels atomically so !existsAfter(users/{uid}) passes
+    const finalBatch = writeBatch(db);
+    finalBatch.set(doc(db, 'removedAccounts', targetUser.uid), {
+      uid: targetUser.uid,
+      removedAt: serverTimestamp(),
+    });
+    for (const chDoc of channelsSnap.docs) {
+      finalBatch.delete(chDoc.ref);
+    }
+    finalBatch.delete(doc(db, 'users', targetUser.uid));
+    await finalBatch.commit();
+
+    for (const tid of deletedTrackIds) {
+      await deleteLocalAudioBlob(tid);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

@@ -5,28 +5,37 @@ import { STARTER_PODCASTS } from './lib/seedData';
 import { computeUniversalSyncState } from './lib/universalSync';
 import {
   attachPublicTrackToChannel,
+  banUserAccount,
   changeUsername,
+  checkAndEnforceRemovedAccount,
+  clearExpiredBan,
   compressAvatarToDataUrl,
   createAccountWithEmailPassword,
   createRadioChannel,
+  deleteAudioTrack,
   deleteRadioChannel,
+  dismissUserWarning,
   ensureUserProfile,
   isDompinatorAccount,
+  isUserCurrentlyBanned,
   joinChannelPresence,
   leaveChannelPresence,
   loadLocalFavoriteChannelIds,
+  permanentlyRemoveAccount,
   recordChannelPlayWithCooldown,
   recordPodcastPlayWithCooldown,
   recordTrackStreamWithCooldown,
   removePlaylistItemFromChannel,
   resolveTrackAudioSource,
   saveLocalFavoriteChannelIds,
+  sendUserWarning,
   setFavoriteChannel,
   signInWithEmailPassword,
   signInWithGooglePopup,
   subscribeAllUsers,
   subscribeChannelListeners,
   subscribeChannelTracksAndPlaylist,
+  subscribeMyActiveWarnings,
   subscribeMyChannels,
   subscribeMyFavoriteChannelIds,
   subscribePublicChannels,
@@ -36,6 +45,7 @@ import {
   toggleChannelAdsActive,
   togglePlaylistItemActive,
   toggleTrackVisibility,
+  unbanUserAccount,
   updateChannelSettings,
   updateTrackDetails,
   updateTrackDuration,
@@ -54,14 +64,17 @@ import type {
   RadioChannel,
   TrackVisibility,
   UserProfile,
+  UserWarning,
 } from './types/rds';
 import { AdMenuView } from './components/AdMenuView';
 import { AuthModal } from './components/AuthModal';
 import { ChannelDashboard } from './components/ChannelDashboard';
 import { ChannelDetailModal } from './components/ChannelDetailModal';
+import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { DiscoverView } from './components/DiscoverView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LivePlayerDock, type ActivePlayback } from './components/LivePlayerDock';
+import { BannedAccountOverlay, WarningPopupModal } from './components/ModerationOverlays';
 import { MyChannelsView } from './components/MyChannelsView';
 import { PodcastDetailModal } from './components/PodcastDetailModal';
 import { SidebarLayout, type AppSection } from './components/SidebarLayout';
@@ -104,12 +117,23 @@ function RDSAppContent() {
   // Universal 24/7 Clock
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
+  // Moderation & Confirmations
+  const [activeWarnings, setActiveWarnings] = useState<UserWarning[]>([]);
+  const [confirmModal, setConfirmModal] = useState<
+    | { kind: 'account'; user: UserProfile }
+    | { kind: 'song'; track: AudioTrack }
+    | { kind: 'channel'; channel: RadioChannel }
+    | null
+  >(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
   // Playback state
   const [playback, setPlayback] = useState<ActivePlayback | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const activeChannelRef = useRef<RadioChannel | null>(null);
   const lastLoadedTrackIdRef = useRef<string | null>(null);
+  const clearedExpiredBanRef = useRef<string | null>(null);
 
   useEffect(() => {
     void testConnection();
@@ -129,14 +153,30 @@ function RDSAppContent() {
           const prof = await ensureUserProfile(u);
           setProfile(prof);
           unsubProfile = subscribeUserProfile(u.uid, (p) => {
-            if (p) setProfile(p);
+            if (p) {
+              setProfile(p);
+            } else {
+              void checkAndEnforceRemovedAccount(u).then((removed) => {
+                if (removed) {
+                  setProfile(null);
+                  setPlayback(null);
+                  setIsPlaying(false);
+                  showNotice('This account has been permanently removed.');
+                }
+              });
+            }
           });
         } catch (err) {
           console.error(err);
+          if (err instanceof Error && err.message.includes('permanently removed')) {
+            setProfile(null);
+            showNotice(err.message);
+          }
         }
       } else {
         setProfile(null);
         setMyChannels([]);
+        setActiveWarnings([]);
         setSelectedDashboardChannelId(null);
       }
     });
@@ -167,17 +207,20 @@ function RDSAppContent() {
     };
   }, []);
 
-  // Subscribe to owned channels & favorite radio channels when signed in
+  // Subscribe to owned channels, favorite radio channels, & active moderation warnings when signed in
   useEffect(() => {
     if (!user) {
       setFavoriteChannelIdsList(loadLocalFavoriteChannelIds());
+      setActiveWarnings([]);
       return;
     }
     const unsubMyCh = subscribeMyChannels(user.uid, setMyChannels);
     const unsubFavs = subscribeMyFavoriteChannelIds(user.uid, setFavoriteChannelIdsList);
+    const unsubWarns = subscribeMyActiveWarnings(user.uid, setActiveWarnings);
     return () => {
       unsubMyCh();
       unsubFavs();
+      unsubWarns();
     };
   }, [user?.uid]);
 
@@ -247,6 +290,33 @@ function RDSAppContent() {
     }, 500);
     return () => window.clearInterval(id);
   }, []);
+
+  const currentUserIsBanned = isUserCurrentlyBanned(profile, nowMs);
+
+  // Stop audio immediately if signed-in user is banned; auto-clear expired timed ban
+  useEffect(() => {
+    if (!profile) return;
+    if (currentUserIsBanned) {
+      if (activeChannelRef.current) {
+        void leaveChannelPresence(activeChannelRef.current, user);
+        activeChannelRef.current = null;
+      }
+      if (playback || isPlaying) {
+        setIsPlaying(false);
+        setPlayback(null);
+      }
+      clearedExpiredBanRef.current = null;
+      return;
+    }
+    const expiresAt = Number(profile.banExpiresAtMs || 0);
+    if (profile.isBanned && expiresAt > 0 && nowMs >= expiresAt) {
+      const key = `${profile.uid}_${expiresAt}`;
+      if (clearedExpiredBanRef.current !== key) {
+        clearedExpiredBanRef.current = key;
+        void clearExpiredBan(profile.uid);
+      }
+    }
+  }, [currentUserIsBanned, profile, nowMs, playback, isPlaying, user]);
 
   // Sync tuned radio playback & transitions
   useEffect(() => {
@@ -532,6 +602,57 @@ function RDSAppContent() {
     setPlayback(null);
   };
 
+  const handleConfirmDelete = async () => {
+    if (!confirmModal) return;
+    setConfirmBusy(true);
+    try {
+      if (confirmModal.kind === 'song') {
+        const track = confirmModal.track;
+        await deleteAudioTrack(track);
+        setTracksById((prev) => {
+          const next = { ...prev };
+          delete next[track.id];
+          return next;
+        });
+        if (activeSongMenu?.id === track.id) setActiveSongMenu(null);
+        if (
+          playback?.track?.id === track.id ||
+          playback?.syncState?.currentSlot?.track.id === track.id
+        ) {
+          await handleStopPlayback();
+        }
+        showNotice(`Deleted song "${track.title}".`);
+      } else if (confirmModal.kind === 'channel') {
+        const channel = confirmModal.channel;
+        await deleteRadioChannel(profile, channel);
+        if (activeChannelMenu?.id === channel.id) setActiveChannelMenu(null);
+        if (selectedDashboardChannelId === channel.id) setSelectedDashboardChannelId(null);
+        if (playback?.mode === 'channel' && playback.channel?.id === channel.id) {
+          await handleStopPlayback();
+        }
+        showNotice(`Deleted radio station "${channel.name}".`);
+      } else if (confirmModal.kind === 'account') {
+        const target = confirmModal.user;
+        await permanentlyRemoveAccount(target);
+        if (viewingProfile?.uid === target.uid) setViewingProfile(null);
+        if (activeChannelMenu?.ownerId === target.uid) setActiveChannelMenu(null);
+        if (activeSongMenu?.ownerId === target.uid) setActiveSongMenu(null);
+        if (
+          playback?.channel?.ownerId === target.uid ||
+          playback?.track?.ownerId === target.uid
+        ) {
+          await handleStopPlayback();
+        }
+        showNotice(`Permanently removed account "${target.username}" and all its content.`);
+      }
+      setConfirmModal(null);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Unable to complete deletion.');
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
   const dashboardChannel = useMemo(
     () => myChannels.find((c) => c.id === selectedDashboardChannelId) || null,
     [myChannels, selectedDashboardChannelId]
@@ -624,10 +745,12 @@ function RDSAppContent() {
             tracksById={tracksById}
             activeChannelId={playback?.mode === 'channel' ? playback.channel?.id || null : null}
             favoriteChannelIds={favoriteChannelIds}
+            viewerIsDompinator={viewerIsDompinator}
             nowMs={nowMs}
             onTuneIn={(ch) => void handleTuneIn(ch)}
             onToggleFavorite={(ch) => void handleToggleFavoriteChannel(ch)}
             onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
+            onRequestDeleteChannel={(ch) => setConfirmModal({ kind: 'channel', channel: ch })}
             onOpenUserProfile={(u) => setViewingProfile(u)}
             onPlayPodcast={(pod) => void handlePlayPodcast(pod)}
             onCreateChannelClick={() => {
@@ -648,8 +771,11 @@ function RDSAppContent() {
             publicSongs={publicSongs}
             myChannels={myChannels}
             activeTrackId={playback?.mode === 'track' ? playback.track?.id || null : null}
+            currentUserId={user?.uid || null}
+            viewerIsDompinator={viewerIsDompinator}
             onPlaySong={(t) => void handlePlaySong(t)}
             onOpenSongMenu={(t) => setActiveSongMenu(t)}
+            onRequestDeleteSong={(t) => setConfirmModal({ kind: 'song', track: t })}
             onAddSongToChannel={async (ch, track) => {
               if (!user) {
                 setAuthModalOpen(true);
@@ -814,6 +940,7 @@ function RDSAppContent() {
             : null
         }
         isOwner={Boolean(user && syncedSongMenu && user.uid === syncedSongMenu.ownerId)}
+        viewerIsDompinator={viewerIsDompinator}
         onClose={() => setActiveSongMenu(null)}
         onOpenCreatorProfile={(creatorId) => {
           const found = allUsers.find((u) => u.uid === creatorId);
@@ -821,6 +948,7 @@ function RDSAppContent() {
           if (found) setViewingProfile(found);
         }}
         onPlayAudio={(t) => void handlePlaySong(t)}
+        onRequestDeleteTrack={(t) => setConfirmModal({ kind: 'song', track: t })}
         onUpdateTrack={async (track, updates) => {
           await updateTrackDetails(track, updates);
           setTracksById((prev) => ({
@@ -859,6 +987,7 @@ function RDSAppContent() {
             : null
         }
         isOwner={Boolean(user && syncedChannelMenu && user.uid === syncedChannelMenu.ownerId)}
+        viewerIsDompinator={viewerIsDompinator}
         isFavorite={Boolean(syncedChannelMenu && favoriteChannelIds.has(syncedChannelMenu.id))}
         onClose={() => setActiveChannelMenu(null)}
         onOpenCreatorProfile={(creatorId) => {
@@ -872,6 +1001,7 @@ function RDSAppContent() {
           setActiveSection('my_channels');
           setSelectedDashboardChannelId(chId);
         }}
+        onRequestDeleteChannel={(ch) => setConfirmModal({ kind: 'channel', channel: ch })}
         onUpdateChannel={async (channel, updates) => {
           await updateChannelSettings(channel, updates);
           showNotice(`Updated channel "${updates.name}".`);
@@ -897,6 +1027,23 @@ function RDSAppContent() {
               : `Updated ${target.username} back to Standard.`
           );
         }}
+        onSendWarning={async (target, msg) => {
+          await sendUserWarning(target.uid, msg, profile?.username || 'Dompinator');
+          showNotice(`Sent warning to ${target.username}.`);
+        }}
+        onBanUser={async (target, msg, durationMinutes) => {
+          await banUserAccount(target.uid, msg, durationMinutes);
+          showNotice(
+            durationMinutes === null
+              ? `Banned ${target.username} infinitely.`
+              : `Banned ${target.username}.`
+          );
+        }}
+        onUnbanUser={async (target) => {
+          await unbanUserAccount(target.uid);
+          showNotice(`Unbanned ${target.username}.`);
+        }}
+        onRequestRemoveAccount={(target) => setConfirmModal({ kind: 'account', user: target })}
         onChangePfpFile={async (file) => {
           if (!user) return;
           const dataUrl = await compressAvatarToDataUrl(file);
@@ -937,6 +1084,7 @@ function RDSAppContent() {
         }}
         onPlaySong={(t) => void handlePlaySong(t)}
         onOpenSongMenu={(t) => setActiveSongMenu(t)}
+        onRequestDeleteSong={(t) => setConfirmModal({ kind: 'song', track: t })}
         onTuneInChannel={(ch) => {
           setViewingProfile(null);
           void handleTuneIn(ch);
@@ -946,11 +1094,66 @@ function RDSAppContent() {
           setViewingProfile(null);
           setActiveChannelMenu(ch);
         }}
+        onRequestDeleteChannel={(ch) => setConfirmModal({ kind: 'channel', channel: ch })}
         onPlayPodcast={(pod) => {
           setViewingProfile(null);
           void handlePlayPodcast(pod);
         }}
         onSignOut={handleSignOut}
+      />
+
+      {/* Persistent Account Warning Popup (stays until closed or re-appears next visit) */}
+      {user && !currentUserIsBanned && activeWarnings.length > 0 && (
+        <WarningPopupModal
+          warnings={activeWarnings}
+          onDismissWarning={async (w) => {
+            await dismissUserWarning(user.uid, w.id);
+          }}
+        />
+      )}
+
+      {/* Banned Account Lock Screen (Infinite or Timed) */}
+      {profile && currentUserIsBanned && (
+        <BannedAccountOverlay
+          profile={profile}
+          nowMs={nowMs}
+          onSignOut={handleSignOut}
+        />
+      )}
+
+      {/* Accidental-Click Prevention Confirmation Modal */}
+      <ConfirmActionModal
+        open={Boolean(confirmModal)}
+        busy={confirmBusy}
+        title={
+          confirmModal?.kind === 'account'
+            ? `Permanently Remove "${confirmModal.user.username}"?`
+            : confirmModal?.kind === 'channel'
+            ? `Delete Radio Station "${confirmModal.channel.name}"?`
+            : confirmModal?.kind === 'song'
+            ? `Delete Song "${confirmModal.track.title}"?`
+            : 'Confirm Deletion'
+        }
+        description={
+          confirmModal?.kind === 'account'
+            ? `This permanently deletes @${confirmModal.user.username}'s account, profile, radio stations, uploaded songs, and audio data from the server and website. This action cannot be undone.`
+            : confirmModal?.kind === 'channel'
+            ? `This permanently deletes the radio station "${confirmModal.channel.name}" (${confirmModal.channel.frequency}), frees its FM frequency, and removes its private segments from the server.`
+            : confirmModal?.kind === 'song'
+            ? `This permanently deletes "${confirmModal.track.title}" and its audio data from the server and website.`
+            : ''
+        }
+        confirmLabel={
+          confirmModal?.kind === 'account'
+            ? 'Yes, Remove Account'
+            : confirmModal?.kind === 'channel'
+            ? 'Delete Radio Station'
+            : 'Delete Song'
+        }
+        onCancel={() => {
+          if (!confirmBusy) setConfirmModal(null);
+        }}
+        onConfirm={handleConfirmDelete}
       />
     </>
   );

@@ -17,12 +17,14 @@ interface ChannelDetailModalProps {
   channel: RadioChannel | null;
   creatorProfile: UserProfile | null;
   isOwner: boolean;
+  viewerIsDompinator?: boolean;
   isFavorite?: boolean;
   onClose: () => void;
   onOpenCreatorProfile: (creatorId: string) => void;
   onTuneIn: (channel: RadioChannel) => void;
   onToggleFavorite?: (channel: RadioChannel) => void;
   onOpenDashboard: (channelId: string) => void;
+  onRequestDeleteChannel?: (channel: RadioChannel) => void;
   onUpdateChannel: (
     channel: RadioChannel,
     updates: {
@@ -42,12 +44,14 @@ export function ChannelDetailModal({
   channel,
   creatorProfile,
   isOwner,
+  viewerIsDompinator = false,
   isFavorite = false,
   onClose,
   onOpenCreatorProfile,
   onTuneIn,
   onToggleFavorite,
   onOpenDashboard,
+  onRequestDeleteChannel,
   onUpdateChannel,
 }: ChannelDetailModalProps) {
   const [name, setName] = useState('');
@@ -203,7 +207,17 @@ export function ChannelDetailModal({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {(isOwner || viewerIsDompinator) && !channel.isStarterDemo && onRequestDeleteChannel && (
+              <button
+                type="button"
+                onClick={() => onRequestDeleteChannel(channel)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-500/35 text-xs font-semibold text-red-300 hover:bg-red-950/50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete
+              </button>
+            )}
             {onToggleFavorite && (
               <button
                 type="button"

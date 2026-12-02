@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
+  Ban,
   Camera,
   Check,
   Crown,
@@ -16,17 +18,21 @@ import {
   Pencil,
   Play,
   Radio,
+  ShieldAlert,
+  Trash2,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
 import { validateAudioFileFormat } from '../lib/audioValidator';
 import { formatDuration } from '../lib/cooldowns';
-import { compressSquareImageToDataUrl } from '../services/rdsService';
+import { compressSquareImageToDataUrl, isUserCurrentlyBanned } from '../services/rdsService';
 import type { AudioTrack, Podcast, RadioChannel, TrackVisibility, UserProfile } from '../types/rds';
 import { ChannelShieldCover, SongCoverArt } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 type ProfileSectionTab = 'songs' | 'radio_podcasts' | 'ads';
+type BanDurationPreset = '15m' | '1h' | '24h' | '7d' | '30d' | 'infinite' | 'custom';
 
 interface UserProfileModalProps {
   profile: UserProfile | null;
@@ -38,6 +44,10 @@ interface UserProfileModalProps {
   favoriteChannelIds: Set<string>;
   onClose: () => void;
   onPromotePro: (targetUser: UserProfile, nextTier: 'pro' | 'standard') => Promise<void>;
+  onSendWarning: (targetUser: UserProfile, message: string) => Promise<void>;
+  onBanUser: (targetUser: UserProfile, message: string, durationMinutes: number | null) => Promise<void>;
+  onUnbanUser: (targetUser: UserProfile) => Promise<void>;
+  onRequestRemoveAccount: (targetUser: UserProfile) => void;
   onChangePfpFile: (file: File) => Promise<void>;
   onChangeUsername: (newUsername: string) => Promise<void>;
   onUploadSongToProfile: (
@@ -50,9 +60,11 @@ interface UserProfileModalProps {
   onToggleSongVisibility: (track: AudioTrack, next: TrackVisibility) => Promise<void>;
   onPlaySong: (track: AudioTrack) => void;
   onOpenSongMenu?: (track: AudioTrack) => void;
+  onRequestDeleteSong?: (track: AudioTrack) => void;
   onTuneInChannel: (channel: RadioChannel) => void;
   onToggleFavoriteChannel: (channel: RadioChannel) => void;
   onOpenChannelMenu?: (channel: RadioChannel) => void;
+  onRequestDeleteChannel?: (channel: RadioChannel) => void;
   onPlayPodcast: (podcast: Podcast) => void;
   onSignOut?: () => Promise<void>;
 }
@@ -67,15 +79,21 @@ export function UserProfileModal({
   favoriteChannelIds,
   onClose,
   onPromotePro,
+  onSendWarning,
+  onBanUser,
+  onUnbanUser,
+  onRequestRemoveAccount,
   onChangePfpFile,
   onChangeUsername,
   onUploadSongToProfile,
   onToggleSongVisibility,
   onPlaySong,
   onOpenSongMenu,
+  onRequestDeleteSong,
   onTuneInChannel,
   onToggleFavoriteChannel,
   onOpenChannelMenu,
+  onRequestDeleteChannel,
   onPlayPodcast,
   onSignOut,
 }: UserProfileModalProps) {
@@ -83,6 +101,17 @@ export function UserProfileModal({
   const [pfpBusy, setPfpBusy] = useState(false);
   const [pfpError, setPfpError] = useState<string | null>(null);
   const [promoteBusy, setPromoteBusy] = useState(false);
+
+  // Admin Moderation state (Dompinator only)
+  const [warnMessage, setWarnMessage] = useState('');
+  const [warnBusy, setWarnBusy] = useState(false);
+  const [banMessage, setBanMessage] = useState('');
+  const [banPreset, setBanPreset] = useState<BanDurationPreset>('24h');
+  const [banCustomValue, setBanCustomValue] = useState('1');
+  const [banCustomUnit, setBanCustomUnit] = useState<'minutes' | 'hours' | 'days'>('hours');
+  const [banBusy, setBanBusy] = useState(false);
+  const [modNotice, setModNotice] = useState<string | null>(null);
+  const [modError, setModError] = useState<string | null>(null);
 
   // Username editing state
   const [editingUsername, setEditingUsername] = useState(false);
@@ -101,6 +130,10 @@ export function UserProfileModal({
   const [uploadingSong, setUploadingSong] = useState(false);
 
   if (!profile) return null;
+
+  const targetIsDompinator = profile.username.toLowerCase() === 'dompinator';
+  const showAdminModeration = viewerIsDompinator && !isOwnProfile && !targetIsDompinator && !profile.isStarterDemo;
+  const targetCurrentlyBanned = isUserCurrentlyBanned(profile);
 
   const handlePfpPick = async (file: File | null) => {
     if (!file) return;
@@ -180,6 +213,72 @@ export function UserProfileModal({
       await onPromotePro(profile, profile.planTier === 'pro' ? 'standard' : 'pro');
     } finally {
       setPromoteBusy(false);
+    }
+  };
+
+  const resolveBanMinutes = (): number | null => {
+    if (banPreset === 'infinite') return null;
+    if (banPreset === '15m') return 15;
+    if (banPreset === '1h') return 60;
+    if (banPreset === '24h') return 24 * 60;
+    if (banPreset === '7d') return 7 * 24 * 60;
+    if (banPreset === '30d') return 30 * 24 * 60;
+    const rawNum = Number(banCustomValue);
+    if (!Number.isFinite(rawNum) || rawNum <= 0) {
+      throw new Error('Enter a valid positive ban duration.');
+    }
+    if (banCustomUnit === 'minutes') return rawNum;
+    if (banCustomUnit === 'hours') return rawNum * 60;
+    return rawNum * 24 * 60;
+  };
+
+  const handleSendWarn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModError(null);
+    setModNotice(null);
+    setWarnBusy(true);
+    try {
+      await onSendWarning(profile, warnMessage);
+      setWarnMessage('');
+      setModNotice(`Warning sent to ${profile.username}. It will pop up until they close it.`);
+    } catch (err) {
+      setModError(err instanceof Error ? err.message : 'Unable to send warning.');
+    } finally {
+      setWarnBusy(false);
+    }
+  };
+
+  const handleBanSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModError(null);
+    setModNotice(null);
+    setBanBusy(true);
+    try {
+      const minutes = resolveBanMinutes();
+      await onBanUser(profile, banMessage, minutes);
+      setModNotice(
+        minutes === null
+          ? `Banned ${profile.username} INFINITELY (until unbanned).`
+          : `Banned ${profile.username}.`
+      );
+    } catch (err) {
+      setModError(err instanceof Error ? err.message : 'Unable to ban account.');
+    } finally {
+      setBanBusy(false);
+    }
+  };
+
+  const handleUnban = async () => {
+    setModError(null);
+    setModNotice(null);
+    setBanBusy(true);
+    try {
+      await onUnbanUser(profile);
+      setModNotice(`Unbanned ${profile.username}.`);
+    } catch (err) {
+      setModError(err instanceof Error ? err.message : 'Unable to unban account.');
+    } finally {
+      setBanBusy(false);
     }
   };
 
@@ -303,6 +402,12 @@ export function UserProfileModal({
                       PRO
                     </span>
                   )}
+                  {targetCurrentlyBanned && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-500/20 border border-red-500/40 text-[11px] font-semibold text-red-300">
+                      <Ban className="w-3 h-3" />
+                      BANNED
+                    </span>
+                  )}
                 </div>
               )}
               <div className="text-xs text-slate-400 mt-0.5">
@@ -369,6 +474,154 @@ export function UserProfileModal({
             </div>
           </div>
         </div>
+
+        {/* Dompinator Admin Moderation Controls (Warn / Ban / Unban / Permanent Remove) */}
+        {showAdminModeration && (
+          <div className="rounded-xl border border-amber-500/30 bg-[#0B0F0E] p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-amber-200">
+                <ShieldAlert className="w-4 h-4 text-amber-400" />
+                <span>Dompinator Admin Moderation</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onRequestRemoveAccount(profile)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-500 text-white font-semibold text-xs cursor-pointer transition"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Remove Account
+              </button>
+            </div>
+
+            {modError && (
+              <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+                {modError}
+              </div>
+            )}
+            {modNotice && (
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
+                {modNotice}
+              </div>
+            )}
+
+            {/* Current Ban Status + Unban Button */}
+            {targetCurrentlyBanned && (
+              <div className="rounded-lg border border-red-500/35 bg-red-950/35 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs text-red-100 space-y-0.5">
+                  <div className="font-semibold text-red-300">
+                    {Number(profile.banExpiresAtMs || 0) === 0
+                      ? 'Currently Banned: INFINITE (until unbanned)'
+                      : `Banned until ${new Date(Number(profile.banExpiresAtMs)).toLocaleString()}`}
+                  </div>
+                  {profile.banMessage && (
+                    <div className="text-slate-300">Reason: {profile.banMessage}</div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={banBusy}
+                  onClick={() => void handleUnban()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  <Unlock className="w-3.5 h-3.5" />
+                  {banBusy ? 'Unbanning...' : 'Unban Account'}
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* WARN USER */}
+              <form onSubmit={handleSendWarn} className="space-y-2 rounded-lg border border-amber-500/20 bg-[#080E0C] p-3">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Send Persistent Warning</span>
+                </div>
+                <textarea
+                  rows={2}
+                  required
+                  maxLength={500}
+                  value={warnMessage}
+                  onChange={(e) => setWarnMessage(e.target.value)}
+                  placeholder="Warning message (stays on screen until closed)..."
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B1210] border border-amber-500/25 text-xs text-white focus:outline-none focus:border-amber-400 resize-none"
+                />
+                <button
+                  type="submit"
+                  disabled={warnBusy || !warnMessage.trim()}
+                  className="w-full py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-semibold text-xs cursor-pointer disabled:opacity-50 transition"
+                >
+                  {warnBusy ? 'Sending...' : 'Warn User'}
+                </button>
+              </form>
+
+              {/* BAN USER */}
+              <form onSubmit={handleBanSubmit} className="space-y-2 rounded-lg border border-red-500/20 bg-[#080E0C] p-3">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-200">
+                  <Ban className="w-3.5 h-3.5 text-red-400" />
+                  <span>{targetCurrentlyBanned ? 'Update Ban' : 'Ban Account'}</span>
+                </div>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={banMessage}
+                  onChange={(e) => setBanMessage(e.target.value)}
+                  placeholder="Ban message shown to user..."
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#0B1210] border border-red-500/25 text-xs text-white focus:outline-none focus:border-red-400 resize-none"
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Ban duration"
+                    value={banPreset}
+                    onChange={(e) => setBanPreset(e.target.value as BanDurationPreset)}
+                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#0B1210] border border-red-500/25 text-xs text-white focus:outline-none focus:border-red-400"
+                  >
+                    <option value="15m">15 Minutes</option>
+                    <option value="1h">1 Hour</option>
+                    <option value="24h">24 Hours</option>
+                    <option value="7d">7 Days</option>
+                    <option value="30d">30 Days</option>
+                    <option value="infinite">INFINITE (Until Unbanned)</option>
+                    <option value="custom">Custom Time...</option>
+                  </select>
+                  {banPreset === 'custom' && (
+                    <div className="flex items-center gap-1.5 w-full">
+                      <input
+                        type="number"
+                        min={1}
+                        max={9999}
+                        value={banCustomValue}
+                        onChange={(e) => setBanCustomValue(e.target.value)}
+                        className="w-20 px-2 py-1 rounded bg-[#0B1210] border border-red-500/25 text-xs text-white"
+                      />
+                      <select
+                        value={banCustomUnit}
+                        onChange={(e) =>
+                          setBanCustomUnit(e.target.value as 'minutes' | 'hours' | 'days')
+                        }
+                        className="flex-1 px-2 py-1 rounded bg-[#0B1210] border border-red-500/25 text-xs text-white"
+                      >
+                        <option value="minutes">Minutes</option>
+                        <option value="hours">Hours</option>
+                        <option value="days">Days</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="submit"
+                  disabled={banBusy}
+                  className="w-full py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold text-xs cursor-pointer disabled:opacity-50 transition"
+                >
+                  {banBusy
+                    ? 'Applying...'
+                    : banPreset === 'infinite'
+                    ? 'Ban INFINITE'
+                    : 'Ban Account'}
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
 
         {/* 3 Profile Sections: Songs | Radio & Podcasts | ADS (soon) */}
         <div className="space-y-4 pt-2 border-t border-emerald-500/15">
@@ -609,6 +862,19 @@ export function UserProfileModal({
                             )}
                           </button>
                         )}
+
+                        {(isOwnProfile || viewerIsDompinator) && !track.isStarterDemo && onRequestDeleteSong && (
+                          <button
+                            type="button"
+                            onClick={() => onRequestDeleteSong(track)}
+                            title={`Delete ${track.title}`}
+                            aria-label={`Delete ${track.title}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-500/30 text-xs text-red-300 hover:bg-red-950/50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Delete
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -696,6 +962,17 @@ export function UserProfileModal({
                               <Play className="w-3 h-3" />
                               Tune In
                             </button>
+                            {(isOwnProfile || viewerIsDompinator) && !ch.isStarterDemo && onRequestDeleteChannel && (
+                              <button
+                                type="button"
+                                onClick={() => onRequestDeleteChannel(ch)}
+                                title={`Delete ${ch.name}`}
+                                aria-label={`Delete ${ch.name}`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-500/30 text-xs text-red-300 hover:bg-red-950/50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       );

@@ -10,9 +10,11 @@ interface SongDetailModalProps {
   track: AudioTrack | null;
   creatorProfile: UserProfile | null;
   isOwner: boolean;
+  viewerIsDompinator?: boolean;
   onClose: () => void;
   onOpenCreatorProfile: (creatorId: string) => void;
   onPlayAudio: (track: AudioTrack) => void;
+  onRequestDeleteTrack?: (track: AudioTrack) => void;
   onUpdateTrack: (
     track: AudioTrack,
     updates: {
@@ -28,9 +30,11 @@ export function SongDetailModal({
   track,
   creatorProfile,
   isOwner,
+  viewerIsDompinator = false,
   onClose,
   onOpenCreatorProfile,
   onPlayAudio,
+  onRequestDeleteTrack,
   onUpdateTrack,
 }: SongDetailModalProps) {
   const [title, setTitle] = useState('');
@@ -176,14 +180,26 @@ export function SongDetailModal({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onPlayAudio(track)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 cursor-pointer shrink-0"
-          >
-            <Play className="w-3.5 h-3.5" />
-            Play
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {(isOwner || viewerIsDompinator) && !track.isStarterDemo && onRequestDeleteTrack && (
+              <button
+                type="button"
+                onClick={() => onRequestDeleteTrack(track)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-500/35 text-xs font-semibold text-red-300 hover:bg-red-950/50 cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onPlayAudio(track)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 cursor-pointer shrink-0"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Play
+            </button>
+          </div>
         </div>
 
         {/* Owner Quick Edit Controls */}

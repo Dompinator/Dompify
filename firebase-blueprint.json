@@ -39,6 +39,16 @@
         "totalStreams": {
           "type": "integer"
         },
+        "isBanned": {
+          "type": "boolean"
+        },
+        "banMessage": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "banExpiresAtMs": {
+          "type": "integer"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -532,16 +542,83 @@
         }
       },
       "required": ["listenerId", "channelId", "ownerId", "channelIsPublic", "displayName", "lastSeenAt"]
+    },
+    "UserWarning": {
+      "title": "UserWarning",
+      "description": "Moderation warning issued by Dompinator that pops up until dismissed by the user",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "issuedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "dismissed": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "dismissedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "userId", "message", "issuedBy", "dismissed", "createdAt"]
+    },
+    "RemovedAccount": {
+      "title": "RemovedAccount",
+      "description": "Tombstone marker preventing permanently removed accounts from re-creating a profile",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "removedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "removedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Public creator profiles storing username, planTier, Plays, and Streams"
+      "description": "Public creator profiles storing username, planTier, Plays, Streams, and ban status"
     },
     "/users/{userId}/favorites/{channelId}": {
       "schema": { "$ref": "#/entities/FavoriteChannel" },
       "description": "User followed favorite radio channels for priority ranking in Discover"
+    },
+    "/users/{userId}/warnings/{warningId}": {
+      "schema": { "$ref": "#/entities/UserWarning" },
+      "description": "Active and dismissed moderation warnings for a user"
+    },
+    "/removedAccounts/{userId}": {
+      "schema": { "$ref": "#/entities/RemovedAccount" },
+      "description": "Permanent account removal tombstone markers"
     },
     "/usernames/{usernameLower}": {
       "schema": { "$ref": "#/entities/UsernameReservation" },

@@ -40,6 +40,15 @@ service cloud.firestore {
       );
     }
 
+    function isNotBanned() {
+      return isDompinator() || (
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        || !(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isBanned', false) == true
+             && (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('banExpiresAtMs', 0) == 0
+                 || request.time.toMillis() < get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('banExpiresAtMs', 0)))
+      );
+    }
+
     // Validation Blueprints
     function isValidUser(data, userId) {
       return data.keys().hasAll([
@@ -48,7 +57,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'username', 'displayName', 'photoURL', 'planTier', 'channelCount',
-          'totalPlays', 'totalStreams', 'createdAt', 'updatedAt'
+          'totalPlays', 'totalStreams', 'isBanned', 'banMessage', 'banExpiresAtMs',
+          'createdAt', 'updatedAt'
         ])
         && data.uid is string
         && data.uid == userId
@@ -69,6 +79,9 @@ service cloud.firestore {
         && data.totalPlays >= 0
         && data.totalStreams is int
         && data.totalStreams >= 0
+        && (!('isBanned' in data) || data.isBanned is bool)
+        && (!('banMessage' in data) || (data.banMessage is string && data.banMessage.size() <= 500))
+        && (!('banExpiresAtMs' in data) || (data.banExpiresAtMs is int && data.banExpiresAtMs >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -253,6 +266,26 @@ service cloud.firestore {
         && data.lastSeenAt is timestamp;
     }
 
+    function isValidWarning(data, userId, warningId) {
+      return data.keys().hasAll(['id', 'userId', 'message', 'issuedBy', 'dismissed', 'createdAt'])
+        && data.keys().hasOnly(['id', 'userId', 'message', 'issuedBy', 'dismissed', 'createdAt', 'dismissedAt'])
+        && data.id is string
+        && data.id == warningId
+        && isValidId(data.id)
+        && data.userId is string
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.message is string
+        && data.message.size() >= 1
+        && data.message.size() <= 500
+        && data.issuedBy is string
+        && data.issuedBy.size() >= 1
+        && data.issuedBy.size() <= 80
+        && data.dismissed is bool
+        && data.createdAt is timestamp
+        && (!('dismissedAt' in data) || data.dismissedAt is timestamp);
+    }
+
     // Connection check doc
     match /test/connection {
       allow get: if true;
@@ -282,7 +315,7 @@ service cloud.firestore {
         && incoming().username.size() >= 2
         && incoming().username.size() <= 32
         && incoming().username.lower() == usernameLower;
-      allow delete: if isSignedIn() && resource != null && existing().uid == request.auth.uid;
+      allow delete: if isSignedIn() && resource != null && (existing().uid == request.auth.uid || isDompinator());
     }
 
     // Unique FM Frequency Reservations (1 frequency per radio channel)
@@ -310,19 +343,34 @@ service cloud.firestore {
       allow delete: if isSignedIn() && resource != null && (existing().ownerId == request.auth.uid || isDompinator());
     }
 
-    // Public Creator Profiles (zero PII stored; Discover -> Users + Promote PRO)
+    // Permanently removed accounts index (prevents deleted sessions from recreating profiles)
+    match /removedAccounts/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isDompinator());
+      allow list: if isDompinator() && resource.data.uid is string;
+      allow create: if isDompinator()
+        && isValidId(userId)
+        && incoming().keys().hasAll(['uid', 'removedAt'])
+        && incoming().keys().hasOnly(['uid', 'removedAt'])
+        && incoming().uid == userId
+        && incoming().removedAt == request.time;
+      allow delete: if isDompinator() && isValidId(userId);
+    }
+
+    // Public Creator Profiles (zero PII stored; Discover -> Users + Moderation)
     match /users/{userId} {
       allow get: if isValidId(userId);
       allow list: if resource.data.uid is string;
       allow create: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId)
+        && !exists(/databases/$(database)/documents/removedAccounts/$(userId))
         && isValidUser(incoming(), userId)
         && incoming().uid == request.auth.uid
         && incoming().channelCount == 0
         && incoming().totalPlays == 0
         && incoming().totalStreams == 0
         && incoming().planTier == 'standard'
+        && (!('isBanned' in incoming()) || incoming().isBanned == false)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isSignedIn()
@@ -333,6 +381,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (isOwner(userId)
+            && isNotBanned()
             && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'photoURL', 'updatedAt'])
             && (
               incoming().username == existing().username
@@ -348,6 +397,14 @@ service cloud.firestore {
                 || (incoming().channelCount == existing().channelCount - 1 && incoming().channelCount >= 0)
               ))
           || (isDompinator() && incoming().diff(existing()).affectedKeys().hasOnly(['planTier', 'updatedAt']))
+          || (isDompinator() && incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'banMessage', 'banExpiresAtMs', 'updatedAt']))
+          || (isOwner(userId)
+              && existing().get('isBanned', false) == true
+              && existing().get('banExpiresAtMs', 0) > 0
+              && request.time.toMillis() >= existing().get('banExpiresAtMs', 0)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'banMessage', 'banExpiresAtMs', 'updatedAt'])
+              && incoming().isBanned == false
+              && incoming().banExpiresAtMs == 0)
           || (incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
               && incoming().totalPlays == existing().totalPlays + 1)
           || (incoming().diff(existing()).affectedKeys().hasOnly(['totalStreams', 'updatedAt'])
@@ -365,7 +422,33 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidFavorite(incoming(), userId, channelId)
           && incoming().createdAt == request.time;
-        allow delete: if isSignedIn() && isValidId(userId) && isValidId(channelId) && isOwner(userId);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(channelId) && (isOwner(userId) || isDompinator());
+      }
+
+      // User Moderation Warnings (persistent until closed by the warned user)
+      match /warnings/{warningId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(warningId) && (isOwner(userId) || isDompinator());
+        allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isDompinator());
+        allow create: if isDompinator()
+          && isValidId(userId)
+          && isValidId(warningId)
+          && isValidWarning(incoming(), userId, warningId)
+          && incoming().dismissed == false
+          && incoming().createdAt == request.time;
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(warningId)
+          && isOwner(userId)
+          && isValidWarning(incoming(), userId, warningId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().message == existing().message
+          && incoming().issuedBy == existing().issuedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().dismissed == true
+          && incoming().dismissedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['dismissed', 'dismissedAt']);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(warningId) && (isOwner(userId) || isDompinator());
       }
     }
 
@@ -378,6 +461,7 @@ service cloud.firestore {
         || isDompinator();
       allow create: if isSignedIn()
         && isValidId(channelId)
+        && isNotBanned()
         && isValidChannel(incoming(), channelId)
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
@@ -392,7 +476,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          ((isOwner(existing().ownerId) || isDompinator())
+          ((isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'tagline', 'genre', 'frequency', 'coverType', 'coverImageURL', 'isPublic',
               'layoutPattern', 'adsActive', 'adBreakSeconds', 'songCount', 'talkCount', 'updatedAt'
@@ -406,7 +490,12 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(channelId)
         && (isOwner(existing().ownerId) || isDompinator())
-        && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount == get(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount - 1;
+        && (
+          !existsAfter(/databases/$(database)/documents/users/$(existing().ownerId))
+          || (get(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount > 0
+              && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount == get(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount - 1)
+          || (isDompinator() && get(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount == 0)
+        );
 
       // Channel Playlist Items
       match /playlistItems/{itemId} {
@@ -473,7 +562,7 @@ service cloud.firestore {
         allow delete: if isSignedIn()
           && isValidId(channelId)
           && isValidId(listenerId)
-          && (isOwner(listenerId) || isDompinator());
+          && (isOwner(listenerId) || isDompinator() || get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid);
       }
     }
 
@@ -491,6 +580,7 @@ service cloud.firestore {
         || isDompinator();
       allow create: if isSignedIn()
         && isValidId(trackId)
+        && isNotBanned()
         && isValidTrack(incoming(), trackId)
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
@@ -510,7 +600,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          ((isOwner(existing().ownerId) || isDompinator())
+          ((isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artistOrHost', 'visibility', 'channelIsPublic', 'coverImageURL', 'durationSeconds', 'updatedAt']))
           || ((existing().visibility == 'public' || existing().channelIsPublic == true)
               && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
