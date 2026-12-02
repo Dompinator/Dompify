@@ -2,8 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight, Camera, Check, Globe, Headphones, Heart, Lock, Play, Trash2, X } from 'lucide-react';
 import { compressSquareImageToDataUrl } from '../services/rdsService';
 import {
+  AD_BREAK_DURATION_OPTIONS,
+  normalizeAdBreakSeconds,
   normalizeRadioGenre,
   RADIO_GENRES,
+  type AdBreakDurationSeconds,
+  type AdSelectionMode,
   type CoverType,
   type PatternBlock,
   type RadioChannel,
@@ -36,6 +40,8 @@ interface ChannelDetailModalProps {
       coverImageURL?: string;
       isPublic: boolean;
       layoutPattern: PatternBlock[];
+      adBreakSeconds?: AdBreakDurationSeconds;
+      adSelectionMode?: AdSelectionMode;
     }
   ) => Promise<void>;
 }
@@ -58,6 +64,8 @@ export function ChannelDetailModal({
   const [frequency, setFrequency] = useState('');
   const [genre, setGenre] = useState<RadioGenre>('Electronic');
   const [tagline, setTagline] = useState('');
+  const [adBreakSeconds, setAdBreakSeconds] = useState<AdBreakDurationSeconds>(60);
+  const [adSelectionMode, setAdSelectionMode] = useState<AdSelectionMode>('random');
   const [isPublic, setIsPublic] = useState(true);
   const [coverDraft, setCoverDraft] = useState<string | undefined>(undefined);
   const [saving, setSaving] = useState(false);
@@ -70,6 +78,8 @@ export function ChannelDetailModal({
     setFrequency(channel.frequency);
     setGenre(normalizeRadioGenre(channel.genre));
     setTagline(channel.tagline);
+    setAdBreakSeconds(normalizeAdBreakSeconds(channel.adBreakSeconds));
+    setAdSelectionMode(channel.adSelectionMode === 'selected' ? 'selected' : 'random');
     setIsPublic(channel.isPublic);
     setCoverDraft(channel.coverImageURL);
     setErrorMsg(null);
@@ -111,6 +121,8 @@ export function ChannelDetailModal({
         coverImageURL: coverDraft ?? '',
         isPublic,
         layoutPattern: channel.layoutPattern,
+        adBreakSeconds,
+        adSelectionMode,
       });
       setSavedMsg('Radio channel updated.');
     } catch (err) {
@@ -351,6 +363,33 @@ export function ChannelDetailModal({
                   onChange={(e) => setTagline(e.target.value)}
                   className="w-full px-3 py-1.5 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
                 />
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="text-[11px] text-slate-400">AD Break Duration</span>
+                <select
+                  value={adBreakSeconds}
+                  onChange={(e) => setAdBreakSeconds(Number(e.target.value) as AdBreakDurationSeconds)}
+                  className="w-full px-3 py-1.5 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
+                >
+                  {AD_BREAK_DURATION_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="space-y-1 block">
+                <span className="text-[11px] text-slate-400">AD Mode</span>
+                <select
+                  value={adSelectionMode}
+                  onChange={(e) => setAdSelectionMode(e.target.value as AdSelectionMode)}
+                  className="w-full px-3 py-1.5 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
+                >
+                  <option value="random">RANDOM ADS</option>
+                  <option value="selected">Selected ADS</option>
+                </select>
               </label>
             </div>
 

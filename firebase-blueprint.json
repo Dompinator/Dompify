@@ -49,6 +49,9 @@
         "banExpiresAtMs": {
           "type": "integer"
         },
+        "activeAdCount": {
+          "type": "integer"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -173,7 +176,15 @@
           "type": "boolean"
         },
         "adBreakSeconds": {
-          "type": "integer"
+          "type": "integer",
+          "enum": [60, 180, 300]
+        },
+        "adSelectionMode": {
+          "type": "string",
+          "enum": ["random", "selected"]
+        },
+        "selectedAdIds": {
+          "type": "array"
         },
         "activeListeners": {
           "type": "integer"
@@ -284,7 +295,7 @@
     },
     "AudioTrack": {
       "title": "AudioTrack",
-      "description": "Uploaded .mp3 or .m4a song or talk segment, strictly rejecting .wav files",
+      "description": "Uploaded .mp3/.m4a audio or .wav (<20s) segment; songs must be over 1 minute",
       "type": "object",
       "properties": {
         "id": {
@@ -336,11 +347,11 @@
           "type": "string",
           "minLength": 5,
           "maxLength": 140,
-          "pattern": "^.*\\.(mp3|m4a)$"
+          "pattern": "^.*\\.(mp3|m4a|wav)$"
         },
         "mimeType": {
           "type": "string",
-          "enum": ["audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac"]
+          "enum": ["audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"]
         },
         "fileSizeBytes": {
           "type": "integer"
@@ -452,7 +463,7 @@
     },
     "AudioChunk": {
       "title": "AudioChunk",
-      "description": "Base64-encoded chunk of an uploaded .mp3 or .m4a file for cross-device playback",
+      "description": "Base64-encoded chunk of an uploaded audio file for cross-device playback",
       "type": "object",
       "properties": {
         "trackId": {
@@ -601,6 +612,129 @@
         }
       },
       "required": ["uid", "removedAt"]
+    },
+    "AudioAd": {
+      "title": "AudioAd",
+      "description": "User-created audio advertisement (.mp3/.m4a up to 30s, or .wav under 20s)",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "sponsorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 140,
+          "pattern": "^.*\\.(mp3|m4a|wav)$"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"]
+        },
+        "fileSizeBytes": {
+          "type": "integer"
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "storageMode": {
+          "type": "string",
+          "enum": ["firestore_chunks", "local_indexeddb"]
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "coverImageURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "playCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "title",
+        "sponsorName",
+        "fileName",
+        "mimeType",
+        "fileSizeBytes",
+        "durationSeconds",
+        "isActive",
+        "storageMode",
+        "chunkCount",
+        "playCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdChunk": {
+      "title": "AdChunk",
+      "description": "Base64-encoded audio chunk for a user-uploaded .mp3/.m4a advertisement",
+      "type": "object",
+      "properties": {
+        "adId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isReadablePublic": {
+          "type": "boolean"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800000
+        }
+      },
+      "required": ["adId", "ownerId", "isReadablePublic", "index", "dataBase64"]
     }
   },
   "firestore": {
@@ -646,11 +780,19 @@
     },
     "/tracks/{trackId}": {
       "schema": { "$ref": "#/entities/AudioTrack" },
-      "description": "Uploaded .mp3 and .m4a songs and talking segments"
+      "description": "Uploaded songs (>1 min, .mp3/.m4a) and talking segments (.mp3/.m4a or .wav <20s)"
     },
     "/tracks/{trackId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/AudioChunk" },
-      "description": "Chunked base64 audio payloads for cross-device .mp3/.m4a playback"
+      "description": "Chunked base64 audio payloads for cross-device playback"
+    },
+    "/ads/{adId}": {
+      "schema": { "$ref": "#/entities/AudioAd" },
+      "description": "User-created audio advertisements (.mp3/.m4a max 30s or .wav <20s, active cap 1 Standard / 3 PRO)"
+    },
+    "/ads/{adId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AdChunk" },
+      "description": "Chunked base64 audio payloads for cross-device AD playback"
     }
   }
 }

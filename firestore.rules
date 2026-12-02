@@ -58,7 +58,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'username', 'displayName', 'photoURL', 'planTier', 'channelCount',
           'totalPlays', 'totalStreams', 'isBanned', 'banMessage', 'banExpiresAtMs',
-          'createdAt', 'updatedAt'
+          'activeAdCount', 'createdAt', 'updatedAt'
         ])
         && data.uid is string
         && data.uid == userId
@@ -82,6 +82,7 @@ service cloud.firestore {
         && (!('isBanned' in data) || data.isBanned is bool)
         && (!('banMessage' in data) || (data.banMessage is string && data.banMessage.size() <= 500))
         && (!('banExpiresAtMs' in data) || (data.banExpiresAtMs is int && data.banExpiresAtMs >= 0))
+        && (!('activeAdCount' in data) || (data.activeAdCount is int && data.activeAdCount >= 0 && data.activeAdCount <= 3))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -95,6 +96,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'ownerName', 'name', 'tagline', 'genre', 'frequency',
           'coverType', 'coverImageURL', 'isPublic', 'layoutPattern', 'adsActive', 'adBreakSeconds',
+          'adSelectionMode', 'selectedAdIds',
           'activeListeners', 'totalPlays', 'songCount', 'talkCount', 'createdAt', 'updatedAt'
         ])
         && data.id is string
@@ -125,8 +127,13 @@ service cloud.firestore {
         && data.layoutPattern.hasOnly(['song', 'talk', 'ad_break'])
         && (!('adsActive' in data) || data.adsActive is bool)
         && data.adBreakSeconds is int
-        && data.adBreakSeconds >= 10
-        && data.adBreakSeconds <= 600
+        && data.adBreakSeconds in [60, 180, 300]
+        && (!('adSelectionMode' in data) || (data.adSelectionMode is string && data.adSelectionMode in ['random', 'selected']))
+        && (!('selectedAdIds' in data) || (
+          data.selectedAdIds is list
+          && data.selectedAdIds.size() <= 20
+          && (data.selectedAdIds.size() == 0 || isValidId(data.selectedAdIds[0]))
+        ))
         && data.activeListeners is int
         && data.activeListeners >= 0
         && data.totalPlays is int
@@ -174,10 +181,18 @@ service cloud.firestore {
         && data.fileName is string
         && data.fileName.size() >= 5
         && data.fileName.size() <= 140
-        && data.fileName.lower().matches('^.*\\.(mp3|m4a)$')
-        && !data.fileName.lower().matches('^.*\\.wav$')
+        && data.fileName.lower().matches('^.*\\.(mp3|m4a|wav)$')
         && data.mimeType is string
-        && data.mimeType in ['audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/aac']
+        && (
+          (data.fileName.lower().matches('^.*\\.wav$')
+            && data.kind == 'talk'
+            && data.mimeType in ['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave']
+            && data.durationSeconds is number
+            && data.durationSeconds > 0
+            && data.durationSeconds < 20)
+          || (!data.fileName.lower().matches('^.*\\.wav$')
+            && data.mimeType in ['audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/aac'])
+        )
         && data.fileSizeBytes is int
         && data.fileSizeBytes >= 0
         && data.fileSizeBytes <= 104857600
@@ -286,6 +301,77 @@ service cloud.firestore {
         && (!('dismissedAt' in data) || data.dismissedAt is timestamp);
     }
 
+    function isValidAd(data, adId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'title', 'sponsorName', 'fileName', 'mimeType',
+          'fileSizeBytes', 'durationSeconds', 'isActive', 'storageMode', 'chunkCount',
+          'playCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'title', 'sponsorName', 'fileName', 'mimeType',
+          'fileSizeBytes', 'durationSeconds', 'isActive', 'storageMode', 'chunkCount',
+          'coverImageURL', 'playCount', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == adId
+        && isValidId(data.ownerId)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 100
+        && data.sponsorName is string
+        && data.sponsorName.size() >= 1
+        && data.sponsorName.size() <= 80
+        && data.fileName is string
+        && data.fileName.size() >= 5
+        && data.fileName.size() <= 140
+        && data.fileName.lower().matches('^.*\\.(mp3|m4a|wav)$')
+        && data.mimeType is string
+        && (
+          (data.fileName.lower().matches('^.*\\.wav$')
+            && data.mimeType in ['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave']
+            && data.durationSeconds is number
+            && data.durationSeconds > 0
+            && data.durationSeconds < 20)
+          || (!data.fileName.lower().matches('^.*\\.wav$')
+            && data.mimeType in ['audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/aac']
+            && data.durationSeconds is number
+            && data.durationSeconds > 0
+            && data.durationSeconds <= 30)
+        )
+        && data.fileSizeBytes is int
+        && data.fileSizeBytes >= 0
+        && data.fileSizeBytes <= 20971520
+        && data.isActive is bool
+        && data.storageMode is string
+        && data.storageMode in ['firestore_chunks', 'local_indexeddb']
+        && data.chunkCount is int
+        && data.chunkCount >= 0
+        && data.chunkCount <= 150
+        && (!('coverImageURL' in data) || (data.coverImageURL is string && data.coverImageURL.size() <= 150000))
+        && data.playCount is int
+        && data.playCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdChunk(data, adId) {
+      return data.keys().hasAll(['adId', 'ownerId', 'isReadablePublic', 'index', 'dataBase64'])
+        && data.keys().hasOnly(['adId', 'ownerId', 'isReadablePublic', 'index', 'dataBase64'])
+        && data.adId is string
+        && data.adId == adId
+        && isValidId(data.ownerId)
+        && data.isReadablePublic is bool
+        && data.index is int
+        && data.index >= 0
+        && data.index < 150
+        && data.dataBase64 is string
+        && data.dataBase64.size() >= 1
+        && data.dataBase64.size() <= 800000;
+    }
+
     // Connection check doc
     match /test/connection {
       allow get: if true;
@@ -370,6 +456,7 @@ service cloud.firestore {
         && incoming().totalPlays == 0
         && incoming().totalStreams == 0
         && incoming().planTier == 'standard'
+        && (!('activeAdCount' in incoming()) || incoming().activeAdCount == 0)
         && (!('isBanned' in incoming()) || incoming().isBanned == false)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -390,11 +477,18 @@ service cloud.firestore {
                   && getAfter(/databases/$(database)/documents/usernames/$(incoming().username.lower())).data.username == incoming().username)
             ))
           || (isOwner(userId) && !('username' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'totalPlays', 'totalStreams', 'updatedAt']))
+          || (isOwner(userId) && !('activeAdCount' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['activeAdCount', 'updatedAt']) && incoming().activeAdCount == 0)
           || ((isOwner(userId) || isDompinator())
               && incoming().diff(existing()).affectedKeys().hasOnly(['channelCount', 'updatedAt'])
               && (
                 (incoming().channelCount == existing().channelCount + 1 && incoming().channelCount <= (existing().planTier == 'pro' ? 3 : 1))
                 || (incoming().channelCount == existing().channelCount - 1 && incoming().channelCount >= 0)
+              ))
+          || ((isOwner(userId) || isDompinator())
+              && incoming().diff(existing()).affectedKeys().hasOnly(['activeAdCount', 'updatedAt'])
+              && (
+                (incoming().activeAdCount == existing().get('activeAdCount', 0) + 1 && incoming().activeAdCount <= (existing().planTier == 'pro' ? 3 : 1))
+                || (incoming().activeAdCount == existing().get('activeAdCount', 0) - 1 && incoming().activeAdCount >= 0)
               ))
           || (isDompinator() && incoming().diff(existing()).affectedKeys().hasOnly(['planTier', 'updatedAt']))
           || (isDompinator() && incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'banMessage', 'banExpiresAtMs', 'updatedAt']))
@@ -479,7 +573,8 @@ service cloud.firestore {
           ((isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'tagline', 'genre', 'frequency', 'coverType', 'coverImageURL', 'isPublic',
-              'layoutPattern', 'adsActive', 'adBreakSeconds', 'songCount', 'talkCount', 'updatedAt'
+              'layoutPattern', 'adsActive', 'adBreakSeconds', 'adSelectionMode', 'selectedAdIds',
+              'songCount', 'talkCount', 'updatedAt'
             ]))
           || (existing().isPublic == true
               && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'activeListeners', 'updatedAt'])
@@ -566,7 +661,7 @@ service cloud.firestore {
       }
     }
 
-    // Uploaded Audio Tracks (.mp3 / .m4a only, strictly no .wav)
+    // Uploaded Audio Tracks (songs > 60s .mp3/.m4a; talk .mp3/.m4a or .wav < 20s)
     match /tracks/{trackId} {
       allow get: if isValidId(trackId) && (
         existing().visibility == 'public'
@@ -582,6 +677,7 @@ service cloud.firestore {
         && isValidId(trackId)
         && isNotBanned()
         && isValidTrack(incoming(), trackId)
+        && (incoming().kind != 'song' || incoming().durationSeconds > 60)
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -593,6 +689,7 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && isValidId(trackId)
         && isValidTrack(incoming(), trackId)
+        && (incoming().kind != 'song' || incoming().durationSeconds > 60 || incoming().durationSeconds == existing().durationSeconds)
         && incoming().ownerId == existing().ownerId
         && incoming().channelId == existing().channelId
         && incoming().fileName == existing().fileName
@@ -638,6 +735,108 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['isReadablePublic']);
         allow delete: if isSignedIn()
           && isValidId(trackId)
+          && isValidId(chunkId)
+          && (isOwner(existing().ownerId) || isDompinator());
+      }
+    }
+
+    // User-Created Audio ADS (.mp3/.m4a max 30s, or .wav under 20s; active cap 1 Standard / 3 PRO)
+    match /ads/{adId} {
+      allow get: if isValidId(adId) && (
+        existing().isActive == true
+        || (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isDompinator()
+      );
+      allow list: if resource.data.isActive == true
+        || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+        || isDompinator();
+      allow create: if isSignedIn()
+        && isValidId(adId)
+        && isNotBanned()
+        && isValidAd(incoming(), adId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().playCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && (
+          incoming().isActive == false
+          || (
+            getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('activeAdCount', 0)
+              == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('activeAdCount', 0) + 1
+            && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('activeAdCount', 0)
+              <= (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.planTier == 'pro' ? 3 : 1)
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(adId)
+        && isValidAd(incoming(), adId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().fileName == existing().fileName
+        && incoming().mimeType == existing().mimeType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          ((isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'sponsorName', 'coverImageURL', 'updatedAt']))
+          || ((isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt'])
+            && incoming().isActive != existing().isActive
+            && (
+              (incoming().isActive == true
+                && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0)
+                  == get(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0) + 1
+                && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0)
+                  <= (get(/databases/$(database)/documents/users/$(existing().ownerId)).data.planTier == 'pro' ? 3 : 1))
+              || (incoming().isActive == false
+                && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0)
+                  == get(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0) - 1
+                && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0) >= 0)
+            ))
+          || (existing().isActive == true
+              && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
+              && incoming().playCount == existing().playCount + 1)
+        );
+      allow delete: if isSignedIn()
+        && isValidId(adId)
+        && (isOwner(existing().ownerId) || isDompinator())
+        && (
+          existing().isActive == false
+          || !existsAfter(/databases/$(database)/documents/users/$(existing().ownerId))
+          || (
+            get(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0) > 0
+            && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0)
+              == get(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0) - 1
+          )
+          || (isDompinator() && get(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0) == 0)
+        );
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(adId) && isValidId(chunkId) && (
+          get(/databases/$(database)/documents/ads/$(adId)).data.isActive == true
+          || (isSignedIn() && get(/databases/$(database)/documents/ads/$(adId)).data.ownerId == request.auth.uid)
+          || isDompinator()
+        );
+        allow list: if resource.data.isReadablePublic == true
+          || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+          || isDompinator();
+        allow create: if isSignedIn()
+          && isValidId(adId)
+          && isValidId(chunkId)
+          && isValidAdChunk(incoming(), adId)
+          && incoming().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/ads/$(adId))
+          && get(/databases/$(database)/documents/ads/$(adId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn()
+          && isValidId(adId)
+          && isValidId(chunkId)
+          && isValidAdChunk(incoming(), adId)
+          && (isOwner(existing().ownerId) || isDompinator())
+          && incoming().ownerId == existing().ownerId
+          && incoming().adId == existing().adId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isReadablePublic']);
+        allow delete: if isSignedIn()
+          && isValidId(adId)
           && isValidId(chunkId)
           && (isOwner(existing().ownerId) || isDompinator());
       }

@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  FastForward,
   Pause,
   Play,
   Radio,
@@ -278,6 +277,7 @@ export function LivePlayerDock({
   }, [activelyHearing]);
 
   const isChannelMode = Boolean(playback && playback.mode === 'channel' && playback.channel);
+  const currentSlotKind = isChannelMode ? playback?.syncState?.currentSlot?.kind : undefined;
   const activeTrack = playback
     ? isChannelMode
       ? playback.syncState?.currentSlot?.track
@@ -401,6 +401,12 @@ export function LivePlayerDock({
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100 truncate">
               {playback.isLoading ? (
                 <span className="truncate">Loading synced broadcast audio...</span>
+              ) : currentSlotKind === 'talk' ? (
+                <span className="truncate">Talk Break</span>
+              ) : currentSlotKind === 'ad' && activeTrack ? (
+                <span className="truncate">Ad: {activeTrack.title}</span>
+              ) : !isChannelMode && activeTrack?.channelId === 'ads' ? (
+                <span className="truncate">Ad: {activeTrack.title}</span>
               ) : activeTrack && onOpenTrackMenu ? (
                 <button
                   type="button"
@@ -422,12 +428,6 @@ export function LivePlayerDock({
               ) : (
                 <span className="truncate">
                   {activeTrack?.title || playback.channel?.name || 'No Tracks Scheduled'}
-                </span>
-              )}
-              {isChannelMode && playback.syncState?.skippedAdBeforeCurrent && (
-                <span className="hidden lg:inline-flex items-center gap-1 text-xs font-normal text-emerald-300 shrink-0">
-                  <FastForward className="w-3 h-3" />
-                  Ad Break Skipped
                 </span>
               )}
             </div>
@@ -456,9 +456,13 @@ export function LivePlayerDock({
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">{playback.channel.frequency}</span>
                   <span aria-hidden="true" className="hidden sm:inline">·</span>
-                  <span className="hidden sm:inline">
+                  <span className="hidden sm:inline font-mono tabular-nums">
                     {playback.syncState?.isEmpty
                       ? 'Waiting for active songs or talk parts'
+                      : currentSlotKind === 'talk'
+                      ? `${formatDuration(playback.syncState?.remainingSeconds ?? 0)} left`
+                      : currentSlotKind === 'ad'
+                      ? `Ad Break · ${formatDuration(playback.syncState?.remainingSeconds ?? 0)} left`
                       : '24/7 Universal Sync'}
                   </span>
                 </>
@@ -466,7 +470,9 @@ export function LivePlayerDock({
                 <>
                   <span className="truncate">{activeTrack?.artistOrHost}</span>
                   <span aria-hidden="true">·</span>
-                  <span className="hidden sm:inline">Public Catalog Stream</span>
+                  <span className="hidden sm:inline">
+                    {activeTrack?.channelId === 'ads' ? 'RDS AD Preview' : 'Public Catalog Stream'}
+                  </span>
                 </>
               )}
             </div>
@@ -526,7 +532,11 @@ export function LivePlayerDock({
             <div className="text-right max-w-[140px]">
               <div className="text-[11px] text-slate-400">Next Up</div>
               <div className="text-xs text-slate-200 truncate">
-                {playback.syncState.nextSlot.track.title}
+                {playback.syncState.nextSlot.kind === 'talk'
+                  ? 'Talk Break'
+                  : playback.syncState.nextSlot.kind === 'ad'
+                  ? `Ad: ${playback.syncState.nextSlot.track.title}`
+                  : playback.syncState.nextSlot.track.title}
               </div>
             </div>
           )}

@@ -6,7 +6,6 @@ import {
   BarChart3,
   Camera,
   Check,
-  FastForward,
   Globe,
   Headphones,
   Image as ImageIcon,
@@ -19,16 +18,22 @@ import {
   Power,
   Search,
   Settings,
+  Shuffle,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { validateAudioFileFormat } from '../lib/audioValidator';
+import { validateAudioUploadForRole } from '../lib/audioValidator';
 import { formatDuration } from '../lib/cooldowns';
 import { computeUniversalSyncState } from '../lib/universalSync';
 import { compressSquareImageToDataUrl } from '../services/rdsService';
 import {
+  AD_BREAK_DURATION_OPTIONS,
+  normalizeAdBreakSeconds,
   normalizeRadioGenre,
   RADIO_GENRES,
+  type AdBreakDurationSeconds,
+  type AdSelectionMode,
+  type AudioAd,
   type AudioTrack,
   type ChannelListener,
   type CoverType,
@@ -48,11 +53,13 @@ interface ChannelDashboardProps {
   playlistItems: PlaylistItem[];
   tracksById: Record<string, AudioTrack>;
   publicTracks: AudioTrack[];
+  activeAds: AudioAd[];
   listeners: ChannelListener[];
   nowMs: number;
   onBack: () => void;
   onTuneIn: (channel: RadioChannel) => void;
   onPreviewTrack: (track: AudioTrack) => void;
+  onPlayAd: (ad: AudioAd) => void;
   onOpenTrackMenu?: (track: AudioTrack) => void;
   onOpenChannelMenu?: (channel: RadioChannel) => void;
   onUploadTrack: (
@@ -77,13 +84,16 @@ interface ChannelDashboardProps {
     coverImageURL?: string;
     isPublic: boolean;
     layoutPattern: PatternBlock[];
+    adBreakSeconds?: AdBreakDurationSeconds;
+    adSelectionMode?: AdSelectionMode;
+    selectedAdIds?: string[];
   }) => Promise<void>;
   onDeleteChannel: () => Promise<void>;
 }
 
 const QUICK_PATTERNS: { label: string; blocks: PatternBlock[] }[] = [
   {
-    label: 'Song · Talk · Song · 1m Ad Break',
+    label: 'Song · Talk · Song · Ad Break',
     blocks: ['song', 'talk', 'song', 'ad_break'],
   },
   {
@@ -101,11 +111,13 @@ export function ChannelDashboard({
   playlistItems,
   tracksById,
   publicTracks,
+  activeAds,
   listeners,
   nowMs,
   onBack,
   onTuneIn,
   onPreviewTrack,
+  onPlayAd,
   onOpenTrackMenu,
   onOpenChannelMenu,
   onUploadTrack,
@@ -140,7 +152,7 @@ export function ChannelDashboard({
   // Public library import panel toggle
   const [showPublicImport, setShowPublicImport] = useState(false);
 
-  // Settings form state
+  // Settings & AD configuration state
   const [editName, setEditName] = useState(channel.name);
   const [editTagline, setEditTagline] = useState(channel.tagline);
   const [editGenre, setEditGenre] = useState<RadioGenre>(normalizeRadioGenre(channel.genre));
@@ -149,6 +161,14 @@ export function ChannelDashboard({
   const [editCoverImageURL, setEditCoverImageURL] = useState<string | undefined>(channel.coverImageURL);
   const [editPublic, setEditPublic] = useState(channel.isPublic);
   const [editPattern, setEditPattern] = useState<PatternBlock[]>(channel.layoutPattern);
+  const [editAdBreakSeconds, setEditAdBreakSeconds] = useState<AdBreakDurationSeconds>(
+    normalizeAdBreakSeconds(channel.adBreakSeconds)
+  );
+  const [editAdSelectionMode, setEditAdSelectionMode] = useState<AdSelectionMode>(
+    channel.adSelectionMode === 'selected' ? 'selected' : 'random'
+  );
+  const [adSearchQuery, setAdSearchQuery] = useState('');
+  const [adSaving, setAdSaving] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
   const [settingsErrorMsg, setSettingsErrorMsg] = useState<string | null>(null);
@@ -163,7 +183,14 @@ export function ChannelDashboard({
     setEditCoverImageURL(channel.coverImageURL);
     setEditPublic(channel.isPublic);
     setEditPattern(channel.layoutPattern);
-  }, [channel.id, channel.updatedAtMs]);
+    setEditAdBreakSeconds(normalizeAdBreakSeconds(channel.adBreakSeconds));
+    setEditAdSelectionMode(channel.adSelectionMode === 'selected' ? 'selected' : 'random');
+  }, [
+    channel.id,
+    channel.updatedAtMs,
+    channel.adBreakSeconds,
+    channel.adSelectionMode,
+  ]);
 
   const songItems = useMemo(
     () => playlistItems.filter((it) => it.kind === 'song'),
@@ -191,6 +218,14 @@ export function ChannelDashboard({
     [talkItems, tracksById]
   );
 
+  const channelAdsPool = useMemo(() => {
+    if (channel.adSelectionMode === 'selected') {
+      const selectedSet = new Set(channel.selectedAdIds || []);
+      return activeAds.filter((a) => selectedSet.has(a.id));
+    }
+    return activeAds;
+  }, [activeAds, channel.adSelectionMode, channel.selectedAdIds]);
+
   const syncState = useMemo(
     () =>
       computeUniversalSyncState(
@@ -199,9 +234,20 @@ export function ChannelDashboard({
         channel.layoutPattern,
         nowMs,
         channel.id,
-        channel.adsActive !== false
+        channel.adsActive !== false,
+        normalizeAdBreakSeconds(channel.adBreakSeconds),
+        channelAdsPool
       ),
-    [songs, talks, channel.layoutPattern, nowMs, channel.id, channel.adsActive]
+    [
+      songs,
+      talks,
+      channel.layoutPattern,
+      nowMs,
+      channel.id,
+      channel.adsActive,
+      channel.adBreakSeconds,
+      channelAdsPool,
+    ]
   );
 
   const allFilteredItems = useMemo(() => {
@@ -213,28 +259,34 @@ export function ChannelDashboard({
       if (!q) return true;
       return (
         track.title.toLowerCase().includes(q) ||
-        track.artistOrHost.toLowerCase().includes(q) ||
+        (track.kind === 'song' && track.artistOrHost.toLowerCase().includes(q)) ||
         track.fileName.toLowerCase().includes(q)
       );
     });
   }, [playlistItems, tracksById, allSearchQuery, allSearchScope]);
 
-  const handleFileChange = (file: File | null) => {
+  const handleFileChange = async (file: File | null, kind: TrackKind) => {
     setUploadError(null);
     setUploadNotice(null);
     if (!file) {
       setSelectedFile(null);
       return;
     }
-    const check = validateAudioFileFormat(file);
-    if (!check.ok) {
+    try {
+      await validateAudioUploadForRole(file, kind);
+      setSelectedFile(file);
+      if (!trackTitle.trim()) {
+        setTrackTitle(file.name.replace(/\.(mp3|m4a|wav)$/i, ''));
+      }
+    } catch (err) {
       setSelectedFile(null);
-      setUploadError(check.error || 'Only .mp3 and .m4a files are allowed.');
-      return;
-    }
-    setSelectedFile(file);
-    if (!trackTitle.trim()) {
-      setTrackTitle(file.name.replace(/\.(mp3|m4a)$/i, ''));
+      setUploadError(
+        err instanceof Error
+          ? err.message
+          : kind === 'song'
+          ? 'Songs require .mp3 or .m4a audio over 1 minute.'
+          : 'Talk files must be .mp3, .m4a, or .wav under 20 seconds.'
+      );
     }
   };
 
@@ -264,7 +316,11 @@ export function ChannelDashboard({
     setUploadError(null);
     setUploadNotice(null);
     if (!selectedFile) {
-      setUploadError('Select a .mp3 or .m4a audio file first.');
+      setUploadError(
+        kind === 'song'
+          ? 'Select a .mp3 or .m4a song over 1 minute first.'
+          : 'Select a .mp3, .m4a, or .wav (<20s) talk file first.'
+      );
       return;
     }
     setUploading(true);
@@ -272,8 +328,8 @@ export function ChannelDashboard({
       await onUploadTrack(
         selectedFile,
         kind,
-        trackTitle.trim() || selectedFile.name.replace(/\.(mp3|m4a)$/i, ''),
-        artistOrHost.trim() || channel.ownerName,
+        trackTitle.trim() || selectedFile.name.replace(/\.(mp3|m4a|wav)$/i, ''),
+        kind === 'talk' ? channel.ownerName : artistOrHost.trim() || channel.ownerName,
         uploadVisibility,
         kind === 'song' ? uploadCoverURL : undefined
       );
@@ -309,6 +365,8 @@ export function ChannelDashboard({
         coverImageURL: editCoverImageURL ?? '',
         isPublic: editPublic,
         layoutPattern: editPattern,
+        adBreakSeconds: editAdBreakSeconds,
+        adSelectionMode: editAdSelectionMode,
       });
       setSettingsSavedMsg('Channel settings and 24/7 broadcast pattern saved.');
     } catch (err) {
@@ -358,7 +416,7 @@ export function ChannelDashboard({
 
     return (
       <div className="space-y-6">
-        {/* Upload Panel (.mp3 / .m4a ONLY, NO .WAV) */}
+        {/* Upload Panel (Songs: .mp3/.m4a >1m; Talk: .mp3/.m4a or .wav <20s) */}
         <form
           onSubmit={(e) => void handleUploadSubmit(kind, e)}
           className="rds-emerald-surface rounded-xl p-6 space-y-4"
@@ -366,12 +424,14 @@ export function ChannelDashboard({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-lg font-semibold text-white">
-                {kind === 'song' ? 'Upload Song (.mp3 or .m4a)' : 'Upload Talking Part (.mp3 or .m4a)'}
+                {kind === 'song'
+                  ? 'Upload Song (.mp3 or .m4a · > 1 minute)'
+                  : 'Upload Talking Part (.mp3, .m4a, or .wav < 20s)'}
               </h2>
               <p className="text-xs text-slate-400">
                 {kind === 'song'
-                  ? 'Accepted formats: .mp3 and .m4a only. .wav files are strictly rejected.'
-                  : 'Talk parts are exclusive to this radio channel. Accepted: .mp3 and .m4a only (NO .wav).'}
+                  ? 'Songs must be over 1 minute (.mp3 and .m4a only). .wav is only allowed under 20 seconds on Talk or ADS.'
+                  : 'Talk parts are exclusive to this channel and their name stays hidden from listeners. Accepted: .mp3, .m4a, or .wav strictly under 20s.'}
               </p>
             </div>
             {kind === 'song' && (
@@ -403,51 +463,61 @@ export function ChannelDashboard({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="sm:col-span-2 block">
               <span className="text-xs font-medium text-slate-300 block mb-1.5">
-                Audio File (.mp3 / .m4a — NO .wav)
+                {kind === 'song'
+                  ? 'Audio File (.mp3 / .m4a · over 1 minute)'
+                  : 'Audio File (.mp3 / .m4a, or .wav under 20s)'}
               </span>
               <div className="flex items-center justify-between gap-4 rounded-lg border border-dashed border-emerald-500/35 bg-[#080E0C] px-4 py-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span className="text-sm text-slate-300 truncate">
-                    {selectedFile ? selectedFile.name : 'Choose an .mp3 or .m4a file...'}
+                    {selectedFile
+                      ? selectedFile.name
+                      : kind === 'song'
+                      ? 'Choose an .mp3 or .m4a file (> 1 min)...'
+                      : 'Choose .mp3, .m4a, or .wav (< 20s)...'}
                   </span>
                 </div>
                 <input
                   type="file"
-                  accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a"
-                  onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
+                  accept={
+                    kind === 'song'
+                      ? '.mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a'
+                      : '.mp3,.m4a,.wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/x-wav'
+                  }
+                  onChange={(e) => void handleFileChange(e.target.files?.[0] || null, kind)}
                   className="text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/20 file:text-emerald-200 hover:file:bg-emerald-500/30 cursor-pointer"
                 />
               </div>
             </label>
 
-            <label className="space-y-1.5 block">
+            <label className={`space-y-1.5 block ${kind === 'talk' ? 'sm:col-span-2' : ''}`}>
               <span className="text-xs font-medium text-slate-300">
-                {kind === 'song' ? 'Song Title' : 'Segment Title'}
+                {kind === 'song' ? 'Song Title' : 'Internal Talk Title (hidden publicly)'}
               </span>
               <input
                 type="text"
                 maxLength={100}
                 value={trackTitle}
                 onChange={(e) => setTrackTitle(e.target.value)}
-                placeholder={kind === 'song' ? 'e.g. Midnight Emerald' : 'e.g. Morning Studio Intro'}
+                placeholder={kind === 'song' ? 'e.g. Midnight Emerald' : 'e.g. Studio Break Clip 1'}
                 className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
               />
             </label>
 
-            <label className="space-y-1.5 block">
-              <span className="text-xs font-medium text-slate-300">
-                {kind === 'song' ? 'Artist' : 'Host / Speaker'}
-              </span>
-              <input
-                type="text"
-                maxLength={80}
-                value={artistOrHost}
-                onChange={(e) => setArtistOrHost(e.target.value)}
-                placeholder={channel.ownerName}
-                className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
-              />
-            </label>
+            {kind === 'song' && (
+              <label className="space-y-1.5 block">
+                <span className="text-xs font-medium text-slate-300">Artist</span>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={artistOrHost}
+                  onChange={(e) => setArtistOrHost(e.target.value)}
+                  placeholder={channel.ownerName}
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
+                />
+              </label>
+            )}
 
             {kind === 'song' && (
               <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
@@ -657,8 +727,12 @@ export function ChannelDashboard({
                           )}
                         </div>
                         <div className="text-xs text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
-                          <span>{track.artistOrHost}</span>
-                          <span aria-hidden="true">·</span>
+                          {track.kind === 'song' && (
+                            <>
+                              <span>{track.artistOrHost}</span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
                           <span className="font-mono tabular-nums">
                             {formatDuration(track.durationSeconds)}
                           </span>
@@ -896,7 +970,7 @@ export function ChannelDashboard({
                             </div>
                           )}
                           <div className="text-xs text-slate-400 truncate">
-                            {track.kind === 'song' ? 'Song' : 'Talk'} · {track.artistOrHost} ·{' '}
+                            {track.kind === 'song' ? `Song · ${track.artistOrHost}` : 'Talk'} ·{' '}
                             {formatDuration(track.durationSeconds)}
                           </div>
                         </div>
@@ -1043,7 +1117,11 @@ export function ChannelDashboard({
                     <div className="flex items-center justify-between text-sm">
                       <div>
                         <span className="text-xs text-emerald-300 mr-2">
-                          {syncState.currentSlot.kind === 'song' ? 'Now Playing Song' : 'Now Playing Talk'}
+                          {syncState.currentSlot.kind === 'ad'
+                            ? 'Now Playing Ad'
+                            : syncState.currentSlot.kind === 'song'
+                            ? 'Now Playing Song'
+                            : 'Now Playing Talk'}
                         </span>
                         <span className="font-semibold text-white">
                           {syncState.currentSlot.track.title}
@@ -1066,14 +1144,16 @@ export function ChannelDashboard({
                       />
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-                      <span>
-                        Pattern: {channel.layoutPattern.map((b) => (b === 'ad_break' ? 'AD BREAK (Auto-Skip)' : b.toUpperCase())).join(' → ')}
-                      </span>
-                      {syncState.nextSlot && (
-                        <span>Next: {syncState.nextSlot.track.title}</span>
-                      )}
-                    </div>
+                    {syncState.nextSlot && (
+                      <div className="flex items-center justify-end text-xs text-slate-400">
+                        <span>
+                          Next:{' '}
+                          {syncState.nextSlot.kind === 'ad'
+                            ? `Ad: ${syncState.nextSlot.track.title}`
+                            : syncState.nextSlot.track.title}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1116,129 +1196,315 @@ export function ChannelDashboard({
           {activeMenu === 'talk' && renderUploadAndTrackManager('talk')}
 
           {/* 4. ADS MENU */}
-          {activeMenu === 'ads' && (
-            <div className="rds-emerald-surface rounded-xl p-6 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                <div className="space-y-1">
-                  <h2 className="font-display text-xl font-semibold text-white">
-                    AD MENU &amp; Ad Break Controls
-                  </h2>
-                  <p className="text-sm text-slate-300">
-                    Manage AD BREAK slots in your channel pattern or temporarily inactivate all ADS without deleting your pattern slots.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void onToggleAdsActive(channel.adsActive === false)}
-                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer shrink-0 ${
-                    channel.adsActive === false
-                      ? 'rds-emerald-material text-slate-950'
-                      : 'border border-amber-500/35 text-amber-200 hover:border-amber-400'
-                  }`}
-                >
-                  <Power className="w-3.5 h-3.5" />
-                  {channel.adsActive === false ? 'Activate ADS' : 'Inactivate ADS'}
-                </button>
-              </div>
+          {activeMenu === 'ads' && (() => {
+            const currentBreakSec = normalizeAdBreakSeconds(channel.adBreakSeconds);
+            const currentBreakMins = currentBreakSec / 60;
+            const currentAdMode: AdSelectionMode =
+              channel.adSelectionMode === 'selected' ? 'selected' : 'random';
+            const selectedSet = new Set(channel.selectedAdIds || []);
+            const qAd = adSearchQuery.trim().toLowerCase();
+            const filteredCommunityAds = activeAds.filter((ad) => {
+              if (!qAd) return true;
+              return (
+                ad.title.toLowerCase().includes(qAd) ||
+                ad.sponsorName.toLowerCase().includes(qAd) ||
+                ad.ownerName.toLowerCase().includes(qAd)
+              );
+            });
 
-              <div className="rounded-lg border border-emerald-500/20 bg-[#080E0C] p-4 flex items-start gap-3">
-                <FastForward className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-                <div className="space-y-1 text-sm">
-                  <div className="font-medium text-white">
-                    {channel.adsActive === false
-                      ? 'ADS Status: Inactive (Ad breaks disabled)'
-                      : 'ADS Status: Active (Auto-Skipping until Public AD MENU launches)'}
+            const pushAdConfigUpdate = async (patch: {
+              adBreakSeconds?: AdBreakDurationSeconds;
+              adSelectionMode?: AdSelectionMode;
+              selectedAdIds?: string[];
+              layoutPattern?: PatternBlock[];
+            }) => {
+              setAdSaving(true);
+              try {
+                await onUpdateSettings({
+                  name: channel.name,
+                  tagline: channel.tagline,
+                  genre: channel.genre,
+                  frequency: channel.frequency,
+                  coverType: channel.coverType,
+                  coverImageURL: channel.coverImageURL,
+                  isPublic: channel.isPublic,
+                  layoutPattern: patch.layoutPattern ?? channel.layoutPattern,
+                  adBreakSeconds: patch.adBreakSeconds ?? currentBreakSec,
+                  adSelectionMode: patch.adSelectionMode ?? currentAdMode,
+                  selectedAdIds: patch.selectedAdIds ?? (channel.selectedAdIds || []),
+                });
+              } finally {
+                setAdSaving(false);
+              }
+            };
+
+            return (
+              <div className="rds-emerald-surface rounded-xl p-6 space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <h2 className="font-display text-xl font-semibold text-white">
+                      Radio ADS &amp; Ad Break Controls
+                    </h2>
+                    <p className="text-sm text-slate-300">
+                      Choose 1 minute, 3 minutes, or 5 minutes AD breaks, switch between RANDOM ADS or hand-picked ADS, or inactivate ADS anytime.
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    You can Inactivate ADS globally above or remove individual AD BREAK blocks from your broadcast pattern below.
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void onToggleAdsActive(channel.adsActive === false)}
+                    className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer shrink-0 ${
+                      channel.adsActive === false
+                        ? 'rds-emerald-material text-slate-950'
+                        : 'border border-amber-500/35 text-amber-200 hover:border-amber-400'
+                    }`}
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    {channel.adsActive === false ? 'Activate ADS' : 'Inactivate ADS'}
+                  </button>
                 </div>
-              </div>
 
-              {/* Scheduled Ad Break Slots List */}
-              <div className="space-y-3 pt-2 border-t border-emerald-500/15">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-display text-base font-semibold text-white">
-                    Ad Break Slots in Pattern (
-                    {channel.layoutPattern.filter((b) => b === 'ad_break').length})
+                <div className="rounded-lg border border-emerald-500/20 bg-[#080E0C] p-4 flex items-start gap-3">
+                  <Megaphone className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 text-sm">
+                    <div className="font-medium text-white">
+                      {channel.adsActive === false
+                        ? 'ADS Status: Inactive (Ad breaks turned off)'
+                        : `ADS Status: Active · ${currentBreakMins}m Ad Break · ${
+                            currentAdMode === 'selected'
+                              ? `${channelAdsPool.length} Selected AD(s)`
+                              : `RANDOM (${activeAds.length} Active Community ADS)`
+                          }`}
+                    </div>
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      During every AD BREAK slot, the universal 24/7 broadcast clock plays whole community ADS (max 30s each) up to your chosen break length.
+                    </p>
+                  </div>
+                </div>
+
+                {/* AD Break Duration: 1 minute, 3 minutes, or 5 minutes */}
+                <div className="space-y-2.5 pt-2 border-t border-emerald-500/15">
+                  <h3 className="font-display text-sm font-semibold text-white">
+                    AD Break Length
                   </h3>
-                  {channel.layoutPattern.length < 12 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void onUpdateSettings({
-                          name: channel.name,
-                          tagline: channel.tagline,
-                          genre: channel.genre,
-                          frequency: channel.frequency,
-                          coverType: channel.coverType,
-                          coverImageURL: channel.coverImageURL,
-                          isPublic: channel.isPublic,
-                          layoutPattern: [...channel.layoutPattern, 'ad_break'],
-                        })
-                      }
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-500/30 text-xs font-medium text-emerald-200 hover:border-emerald-400 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add 1m Ad Break
-                    </button>
-                  )}
-                </div>
-
-                {channel.layoutPattern.filter((b) => b === 'ad_break').length === 0 ? (
-                  <p className="text-xs text-slate-400">
-                    No AD BREAK blocks in your broadcast pattern.
-                  </p>
-                ) : (
-                  <div className="divide-y divide-emerald-500/10">
-                    {channel.layoutPattern.map((block, idx) => {
-                      if (block !== 'ad_break') return null;
+                  <div className="flex flex-wrap gap-2">
+                    {AD_BREAK_DURATION_OPTIONS.map((opt) => {
+                      const active = currentBreakSec === opt.value;
                       return (
-                        <div
-                          key={`ad_slot_${idx}`}
-                          className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                        <button
+                          key={opt.value}
+                          type="button"
+                          disabled={adSaving}
+                          onClick={() => void pushAdConfigUpdate({ adBreakSeconds: opt.value })}
+                          className={`px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer border transition ${
+                            active
+                              ? 'rds-emerald-material text-slate-950 border-transparent'
+                              : 'border-emerald-500/25 bg-[#09100E] text-slate-200 hover:border-emerald-400'
+                          }`}
                         >
-                          <div className="flex items-center gap-2.5">
-                            <Megaphone className="w-4 h-4 text-emerald-400" />
-                            <div>
-                              <div className="font-medium text-slate-100">
-                                Pattern Slot #{idx + 1} · 1m Ad Break
-                              </div>
-                              <div className="text-xs text-slate-400">
-                                {channel.adsActive === false ? 'Inactive' : 'Active (Auto-Skip)'}
-                              </div>
-                            </div>
-                          </div>
-
-                          {channel.layoutPattern.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void onUpdateSettings({
-                                  name: channel.name,
-                                  tagline: channel.tagline,
-                                  genre: channel.genre,
-                                  frequency: channel.frequency,
-                                  coverType: channel.coverType,
-                                  coverImageURL: channel.coverImageURL,
-                                  isPublic: channel.isPublic,
-                                  layoutPattern: channel.layoutPattern.filter((_, i) => i !== idx),
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-500/25 text-xs text-red-300 hover:bg-red-950/50 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              Remove
-                            </button>
-                          )}
-                        </div>
+                          {opt.label}
+                        </button>
                       );
                     })}
                   </div>
-                )}
+                </div>
+
+                {/* AD Selection Mode: RANDOM vs Selected ADS */}
+                <div className="space-y-3 pt-2 border-t border-emerald-500/15">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-display text-sm font-semibold text-white">
+                        AD Selection Mode
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        Keep RANDOM to play a random active AD every break, or pick specific ADS from the community menu.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 p-1 rounded-lg bg-[#09100E] border border-emerald-500/20">
+                      <button
+                        type="button"
+                        disabled={adSaving}
+                        onClick={() => void pushAdConfigUpdate({ adSelectionMode: 'random' })}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                          currentAdMode === 'random'
+                            ? 'bg-emerald-500/20 text-emerald-200'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <Shuffle className="w-3.5 h-3.5" />
+                        RANDOM
+                      </button>
+                      <button
+                        type="button"
+                        disabled={adSaving}
+                        onClick={() => void pushAdConfigUpdate({ adSelectionMode: 'selected' })}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                          currentAdMode === 'selected'
+                            ? 'bg-emerald-500/20 text-emerald-200'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Selected ADS ({selectedSet.size})
+                      </button>
+                    </div>
+                  </div>
+
+                  {currentAdMode === 'selected' && (
+                    <div className="rounded-lg border border-emerald-500/20 bg-[#080E0C] p-4 space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-slate-200">
+                          Choose Community ADS ({selectedSet.size} / 20 selected)
+                        </span>
+                        <div className="relative">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            type="search"
+                            value={adSearchQuery}
+                            onChange={(e) => setAdSearchQuery(e.target.value)}
+                            placeholder="Filter active ADS..."
+                            className="pl-8 pr-3 py-1 w-full sm:w-52 rounded-md bg-[#09100E] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
+                          />
+                        </div>
+                      </div>
+
+                      {filteredCommunityAds.length === 0 ? (
+                        <p className="text-xs text-slate-400">
+                          {activeAds.length === 0
+                            ? 'No active community ADS uploaded yet.'
+                            : 'No active ADS match your filter.'}
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-emerald-500/10 max-h-64 overflow-y-auto">
+                          {filteredCommunityAds.map((ad) => {
+                            const isSelected = selectedSet.has(ad.id);
+                            return (
+                              <div
+                                key={ad.id}
+                                className="py-2 flex items-center justify-between gap-3 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-medium text-slate-100 truncate">
+                                    {ad.title}
+                                  </div>
+                                  <div className="text-slate-400 truncate">
+                                    {ad.sponsorName} · By {ad.ownerName} ·{' '}
+                                    {formatDuration(ad.durationSeconds)}
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => onPlayAd(ad)}
+                                    className="px-2 py-1 rounded bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                                  >
+                                    Preview
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={adSaving || (!isSelected && selectedSet.size >= 20)}
+                                    onClick={() => {
+                                      const cur = channel.selectedAdIds || [];
+                                      const next = isSelected
+                                        ? cur.filter((id) => id !== ad.id)
+                                        : [...cur, ad.id].slice(0, 20);
+                                      void pushAdConfigUpdate({ selectedAdIds: next });
+                                    }}
+                                    className={`px-2.5 py-1 rounded border font-medium cursor-pointer ${
+                                      isSelected
+                                        ? 'border-red-500/35 text-red-300 hover:bg-red-950/40'
+                                        : 'border-emerald-500/35 text-emerald-200 hover:border-emerald-400'
+                                    }`}
+                                  >
+                                    {isSelected ? 'Remove' : 'Add'}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Scheduled Ad Break Slots List */}
+                <div className="space-y-3 pt-2 border-t border-emerald-500/15">
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-display text-base font-semibold text-white">
+                      Ad Break Slots in Pattern (
+                      {channel.layoutPattern.filter((b) => b === 'ad_break').length})
+                    </h3>
+                    {channel.layoutPattern.length < 12 && (
+                      <button
+                        type="button"
+                        disabled={adSaving}
+                        onClick={() =>
+                          void pushAdConfigUpdate({
+                            layoutPattern: [...channel.layoutPattern, 'ad_break'],
+                          })
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-500/30 text-xs font-medium text-emerald-200 hover:border-emerald-400 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add {currentBreakMins}m Ad Break
+                      </button>
+                    )}
+                  </div>
+
+                  {channel.layoutPattern.filter((b) => b === 'ad_break').length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      No AD BREAK blocks in your private broadcast timeline.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-emerald-500/10">
+                      {channel.layoutPattern.map((block, idx) => {
+                        if (block !== 'ad_break') return null;
+                        return (
+                          <div
+                            key={`ad_slot_${idx}`}
+                            className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <Megaphone className="w-4 h-4 text-emerald-400" />
+                              <div>
+                                <div className="font-medium text-slate-100">
+                                  Pattern Slot #{idx + 1} · {currentBreakMins}m Ad Break
+                                </div>
+                                <div className="text-xs text-slate-400">
+                                  {channel.adsActive === false
+                                    ? 'Inactive'
+                                    : currentAdMode === 'selected'
+                                    ? `Active (Selected ADS: ${channelAdsPool.length})`
+                                    : 'Active (RANDOM Community ADS)'}
+                                </div>
+                              </div>
+                            </div>
+
+                            {channel.layoutPattern.length > 1 && (
+                              <button
+                                type="button"
+                                disabled={adSaving}
+                                onClick={() =>
+                                  void pushAdConfigUpdate({
+                                    layoutPattern: channel.layoutPattern.filter(
+                                      (_, i) => i !== idx
+                                    ),
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-500/25 text-xs text-red-300 hover:bg-red-950/50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* 5. SETTINGS MENU */}
           {activeMenu === 'settings' && (
@@ -1325,6 +1591,39 @@ export function ChannelDashboard({
                     </select>
                   </label>
 
+                  <label className="space-y-1.5 block">
+                    <span className="text-xs font-medium text-slate-300">AD Break Duration</span>
+                    <select
+                      value={editAdBreakSeconds}
+                      onChange={(e) =>
+                        setEditAdBreakSeconds(normalizeAdBreakSeconds(e.target.value))
+                      }
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
+                    >
+                      {AD_BREAK_DURATION_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1.5 block">
+                    <span className="text-xs font-medium text-slate-300">AD Playback Pool</span>
+                    <select
+                      value={editAdSelectionMode}
+                      onChange={(e) =>
+                        setEditAdSelectionMode(
+                          e.target.value === 'selected' ? 'selected' : 'random'
+                        )
+                      }
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
+                    >
+                      <option value="random">RANDOM (Pick a random active AD)</option>
+                      <option value="selected">Selected ADS Only</option>
+                    </select>
+                  </label>
+
                   <div className="sm:col-span-2 flex flex-wrap items-center gap-4 pt-1">
                     <ChannelShieldCover
                       coverType={editCover}
@@ -1367,15 +1666,15 @@ export function ChannelDashboard({
                 </label>
               </div>
 
-              {/* Recurring Broadcast Layout Pattern Editor */}
+              {/* Recurring Broadcast Layout Pattern Editor (Private to Channel Owner) */}
               <div className="rds-emerald-surface rounded-xl p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <h3 className="font-display text-lg font-semibold text-white">
-                      Recurring Broadcast Layout Pattern
+                      Private Broadcast Timeline Automation
                     </h3>
                     <p className="text-xs text-slate-400">
-                      This pattern repeats 24/7. AD BREAK blocks automatically skip forward for now.
+                      Private to your studio (not displayed publicly on radio cards). Repeats 24/7 with {editAdBreakSeconds / 60}m AD breaks.
                     </p>
                   </div>
                   <span className="font-mono text-xs text-emerald-300">
@@ -1411,7 +1710,7 @@ export function ChannelDashboard({
                           ? 'Song'
                           : block === 'talk'
                           ? 'Talk'
-                          : '1m Ad Break (Skip)'}
+                          : `${editAdBreakSeconds / 60}m Ad Break`}
                       </span>
                       {editPattern.length > 1 && (
                         <button
@@ -1452,7 +1751,7 @@ export function ChannelDashboard({
                       onClick={() => setEditPattern((prev) => [...prev, 'ad_break'])}
                       className="px-3 py-1.5 rounded-md border border-emerald-500/25 text-slate-200 text-xs font-medium hover:border-emerald-400 cursor-pointer"
                     >
-                      + 1m Ad Break
+                      + {editAdBreakSeconds / 60}m Ad Break
                     </button>
                   </div>
                 )}

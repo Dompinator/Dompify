@@ -3,8 +3,9 @@ import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth, testConnection } from './lib/firebase';
 import { unlockAudioOnGesture } from './lib/audioUnlock';
 import { STARTER_PODCASTS } from './lib/seedData';
-import { computeUniversalSyncState } from './lib/universalSync';
+import { adToAudioTrack, computeUniversalSyncState } from './lib/universalSync';
 import {
+  addAdToChannel,
   attachPublicTrackToChannel,
   banUserAccount,
   changeUsername,
@@ -12,7 +13,9 @@ import {
   clearExpiredBan,
   compressAvatarToDataUrl,
   createAccountWithEmailPassword,
+  createAudioAd,
   createRadioChannel,
+  deleteAudioAd,
   deleteAudioTrack,
   deleteRadioChannel,
   dismissUserWarning,
@@ -23,16 +26,19 @@ import {
   leaveChannelPresence,
   loadLocalFavoriteChannelIds,
   permanentlyRemoveAccount,
+  recordAdStreamWithCooldown,
   recordChannelPlayWithCooldown,
   recordPodcastPlayWithCooldown,
   recordTrackStreamWithCooldown,
   removePlaylistItemFromChannel,
+  resolveAdAudioSource,
   resolveTrackAudioSource,
   saveLocalFavoriteChannelIds,
   sendUserWarning,
   setFavoriteChannel,
   signInWithEmailPassword,
   signInWithGooglePopup,
+  subscribeActiveAds,
   subscribeAllUsers,
   subscribeChannelListeners,
   subscribeChannelTracksAndPlaylist,
@@ -41,8 +47,10 @@ import {
   subscribeMyFavoriteChannelIds,
   subscribePublicChannels,
   subscribePublicSongs,
+  subscribeUserAds,
   subscribeUserProfile,
   subscribeUserSongs,
+  toggleAdActive,
   toggleChannelAdsActive,
   togglePlaylistItemActive,
   toggleTrackVisibility,
@@ -55,17 +63,19 @@ import {
   uploadAudioTrackToChannel,
   uploadSongToProfile,
 } from './services/rdsService';
-import type {
-  AudioTrack,
-  ChannelListener,
-  CoverType,
-  PatternBlock,
-  PlaylistItem,
-  Podcast,
-  RadioChannel,
-  TrackVisibility,
-  UserProfile,
-  UserWarning,
+import {
+  normalizeAdBreakSeconds,
+  type AudioAd,
+  type AudioTrack,
+  type ChannelListener,
+  type CoverType,
+  type PatternBlock,
+  type PlaylistItem,
+  type Podcast,
+  type RadioChannel,
+  type TrackVisibility,
+  type UserProfile,
+  type UserWarning,
 } from './types/rds';
 import { AdMenuView } from './components/AdMenuView';
 import { AuthModal } from './components/AuthModal';
@@ -94,6 +104,7 @@ function RDSAppContent() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [viewingProfile, setViewingProfile] = useState<UserProfile | null>(null);
   const [viewingProfileSongs, setViewingProfileSongs] = useState<AudioTrack[]>([]);
+  const [viewingProfileAds, setViewingProfileAds] = useState<AudioAd[]>([]);
   const [activePodcastDetail, setActivePodcastDetail] = useState<Podcast | null>(null);
   const [activeSongMenu, setActiveSongMenu] = useState<AudioTrack | null>(null);
   const [activeChannelMenu, setActiveChannelMenu] = useState<RadioChannel | null>(null);
@@ -102,6 +113,7 @@ function RDSAppContent() {
   const [firestorePublicChannels, setFirestorePublicChannels] = useState<RadioChannel[]>([]);
   const [myChannels, setMyChannels] = useState<RadioChannel[]>([]);
   const [firestorePublicSongs, setFirestorePublicSongs] = useState<AudioTrack[]>([]);
+  const [activeAds, setActiveAds] = useState<AudioAd[]>([]);
   const [firestoreUsers, setFirestoreUsers] = useState<UserProfile[]>([]);
   const [podcasts, setPodcasts] = useState<Podcast[]>(STARTER_PODCASTS);
 
@@ -124,6 +136,7 @@ function RDSAppContent() {
     | { kind: 'account'; user: UserProfile }
     | { kind: 'song'; track: AudioTrack }
     | { kind: 'channel'; channel: RadioChannel }
+    | { kind: 'ad'; ad: AudioAd }
     | null
   >(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -187,7 +200,7 @@ function RDSAppContent() {
     };
   }, []);
 
-  // Subscribe to public channels, public songs, and public user profiles
+  // Subscribe to public channels, public songs, active ADS, and public user profiles
   useEffect(() => {
     const unsubCh = subscribePublicChannels(setFirestorePublicChannels);
     const unsubSongs = subscribePublicSongs((list) => {
@@ -200,10 +213,12 @@ function RDSAppContent() {
         return next;
       });
     });
+    const unsubAds = subscribeActiveAds(setActiveAds);
     const unsubUsers = subscribeAllUsers(setFirestoreUsers);
     return () => {
       unsubCh();
       unsubSongs();
+      unsubAds();
       unsubUsers();
     };
   }, []);
@@ -227,16 +242,30 @@ function RDSAppContent() {
 
   const viewerIsDompinator = isDompinatorAccount(profile, user);
 
-  // Subscribe to songs for whichever profile modal is open
+  // Subscribe to songs & ADS for whichever profile modal is open
   useEffect(() => {
     if (!viewingProfile) {
       setViewingProfileSongs([]);
+      setViewingProfileAds([]);
       return;
     }
     const includePrivate = Boolean(
       user && (viewingProfile.uid === user.uid || viewerIsDompinator)
     );
-    return subscribeUserSongs(viewingProfile.uid, includePrivate, setViewingProfileSongs);
+    const unsubSongs = subscribeUserSongs(
+      viewingProfile.uid,
+      includePrivate,
+      setViewingProfileSongs
+    );
+    const unsubAds = subscribeUserAds(
+      viewingProfile.uid,
+      includePrivate,
+      setViewingProfileAds
+    );
+    return () => {
+      unsubSongs();
+      unsubAds();
+    };
   }, [viewingProfile?.uid, user?.uid, viewerIsDompinator]);
 
   const favoriteChannelIds = useMemo(
@@ -357,13 +386,20 @@ function RDSAppContent() {
       .map((it) => tracksById[it.trackId])
       .filter(Boolean);
 
+    const channelAdsPool =
+      ch.adSelectionMode === 'selected'
+        ? activeAds.filter((a) => (ch.selectedAdIds || []).includes(a.id))
+        : activeAds;
+
     const nextSync = computeUniversalSyncState(
       songs,
       talks,
       ch.layoutPattern,
       nowMs,
       ch.id,
-      ch.adsActive !== false
+      ch.adsActive !== false,
+      normalizeAdBreakSeconds(ch.adBreakSeconds),
+      channelAdsPool
     );
 
     const nextTrack = nextSync.currentSlot?.track || null;
@@ -375,11 +411,20 @@ function RDSAppContent() {
           : null
       );
 
+      const adSlot = nextSync.currentSlot?.kind === 'ad' ? nextSync.currentSlot.ad : undefined;
       if (isPlaying) {
-        void recordTrackStreamWithCooldown(nextTrack);
+        if (adSlot) {
+          void recordAdStreamWithCooldown(adSlot);
+        } else {
+          void recordTrackStreamWithCooldown(nextTrack);
+        }
       }
 
-      void resolveTrackAudioSource(nextTrack)
+      const audioPromise = adSlot
+        ? resolveAdAudioSource(adSlot)
+        : resolveTrackAudioSource(nextTrack);
+
+      void audioPromise
         .then((src) => {
           setPlayback((prev) => {
             if (!prev || prev.mode !== 'channel' || prev.channel?.id !== ch.id) return prev;
@@ -397,7 +442,7 @@ function RDSAppContent() {
         })
         .catch((err) => {
           const errMsg =
-            err instanceof Error ? err.message : 'Unable to load broadcast track audio.';
+            err instanceof Error ? err.message : 'Unable to load broadcast audio.';
           showNotice(errMsg);
           setPlayback((prev) =>
             prev
@@ -426,6 +471,7 @@ function RDSAppContent() {
     myChannels,
     channelPlaylists,
     tracksById,
+    activeAds,
     isPlaying,
   ]);
 
@@ -466,13 +512,20 @@ function RDSAppContent() {
       .map((it) => tracksById[it.trackId])
       .filter(Boolean);
 
+    const channelAdsPool =
+      channel.adSelectionMode === 'selected'
+        ? activeAds.filter((a) => (channel.selectedAdIds || []).includes(a.id))
+        : activeAds;
+
     const sync = computeUniversalSyncState(
       songs,
       talks,
       channel.layoutPattern,
       Date.now(),
       channel.id,
-      channel.adsActive !== false
+      channel.adsActive !== false,
+      normalizeAdBreakSeconds(channel.adBreakSeconds),
+      channelAdsPool
     );
 
     setPlayback({
@@ -539,6 +592,48 @@ function RDSAppContent() {
       });
     } catch (err) {
       showNotice(err instanceof Error ? err.message : 'Unable to load this song.');
+      setIsPlaying(false);
+      setPlayback(null);
+    }
+  };
+
+  const handlePlayAd = async (ad: AudioAd) => {
+    unlockAudioOnGesture();
+
+    if (activeChannelRef.current) {
+      void leaveChannelPresence(activeChannelRef.current, user);
+      activeChannelRef.current = null;
+    }
+    lastLoadedTrackIdRef.current = ad.id;
+    const adTrack = adToAudioTrack(ad);
+
+    setPlayback({
+      mode: 'track',
+      track: adTrack,
+      audioUrl: null,
+      synthPresetId: null,
+      revokeOnCleanup: false,
+      isLoading: true,
+      playbackError: null,
+    });
+    setIsPlaying(true);
+    void recordAdStreamWithCooldown(ad);
+
+    try {
+      const src = await resolveAdAudioSource(ad);
+      setPlayback((prev) => {
+        if (!prev || prev.mode !== 'track' || prev.track?.id !== ad.id) return prev;
+        return {
+          ...prev,
+          audioUrl: src.kind === 'url' ? src.url : null,
+          synthPresetId: null,
+          revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
+          isLoading: false,
+          playbackError: null,
+        };
+      });
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Unable to load this AD audio.');
       setIsPlaying(false);
       setPlayback(null);
     }
@@ -661,6 +756,16 @@ function RDSAppContent() {
           await handleStopPlayback();
         }
         showNotice(`Deleted radio station "${channel.name}".`);
+      } else if (confirmModal.kind === 'ad') {
+        const ad = confirmModal.ad;
+        await deleteAudioAd(ad);
+        if (
+          playback?.track?.id === ad.id ||
+          playback?.syncState?.currentSlot?.ad?.id === ad.id
+        ) {
+          await handleStopPlayback();
+        }
+        showNotice(`Deleted AD "${ad.title}".`);
       } else if (confirmModal.kind === 'account') {
         const target = confirmModal.user;
         await permanentlyRemoveAccount(target);
@@ -771,6 +876,7 @@ function RDSAppContent() {
             channels={publicChannels}
             users={allUsers}
             podcasts={podcasts}
+            activeAds={activeAds}
             channelPlaylists={channelPlaylists}
             tracksById={tracksById}
             activeChannelId={playback?.mode === 'channel' ? playback.channel?.id || null : null}
@@ -819,6 +925,30 @@ function RDSAppContent() {
 
         {activeSection === 'ad_menu' && (
           <AdMenuView
+            activeAds={activeAds}
+            myChannels={myChannels}
+            isSignedIn={Boolean(user)}
+            profile={profile}
+            viewerIsDompinator={viewerIsDompinator}
+            activeAdId={
+              playback?.mode === 'track' && playback.track?.channelId === 'ads'
+                ? playback.track.id
+                : null
+            }
+            onPlayAd={(ad) => void handlePlayAd(ad)}
+            onAddAdToChannel={async (ch, ad) => {
+              await addAdToChannel(ch, ad);
+            }}
+            onOpenCreatorProfile={(creatorUid) => {
+              const found = allUsers.find((u) => u.uid === creatorUid);
+              if (found) setViewingProfile(found);
+            }}
+            onUploadAd={async (file, title, sponsorName, startActive, coverImageURL) => {
+              if (!user || !profile) throw new Error('Sign in required.');
+              await createAudioAd(user, profile, file, title, sponsorName, startActive, coverImageURL);
+            }}
+            onRequestDeleteAd={(ad) => setConfirmModal({ kind: 'ad', ad })}
+            onOpenAuth={() => setAuthModalOpen(true)}
             onGoToMyChannels={() => {
               setSelectedDashboardChannelId(null);
               setActiveSection('my_channels');
@@ -850,11 +980,13 @@ function RDSAppContent() {
             playlistItems={channelPlaylists[dashboardChannel.id] || []}
             tracksById={tracksById}
             publicTracks={publicSongs}
+            activeAds={activeAds}
             listeners={dashboardListeners}
             nowMs={nowMs}
             onBack={() => setSelectedDashboardChannelId(null)}
             onTuneIn={(ch) => void handleTuneIn(ch)}
             onPreviewTrack={(t) => void handlePlaySong(t)}
+            onPlayAd={(ad) => void handlePlayAd(ad)}
             onOpenTrackMenu={(t) => setActiveSongMenu(t)}
             onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
             onUploadTrack={async (file, kind, title, artistOrHost, visibility, coverImageURL) => {
@@ -922,6 +1054,9 @@ function RDSAppContent() {
         onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
         onOpenTrackMenu={(t) => handleOpenTrackOrPodcastMenu(t)}
         onActualDurationDetected={(track, realDurationSec) => {
+          if (track.channelId === 'ads' || track.channelId === 'podcast') return;
+          const isWav = track.fileName.toLowerCase().endsWith('.wav');
+          if (isWav && realDurationSec >= 20) return;
           setTracksById((prev) => ({
             ...prev,
             [track.id]: { ...track, durationSeconds: realDurationSec },
@@ -1047,13 +1182,14 @@ function RDSAppContent() {
         userSongs={viewingProfileSongs}
         userChannels={syncedProfileChannels}
         userPodcasts={syncedProfilePodcasts}
+        userAds={viewingProfileAds}
         favoriteChannelIds={favoriteChannelIds}
         onClose={() => setViewingProfile(null)}
         onPromotePro={async (target, nextTier) => {
           await updateUserPlanTier(target.uid, nextTier);
           showNotice(
             nextTier === 'pro'
-              ? `Promoted ${target.username} to PRO (up to 3 radio channels).`
+              ? `Promoted ${target.username} to PRO (up to 3 radio channels & 3 active ADS).`
               : `Updated ${target.username} back to Standard.`
           );
         }}
@@ -1129,6 +1265,23 @@ function RDSAppContent() {
           setViewingProfile(null);
           void handlePlayPodcast(pod);
         }}
+        onUploadAd={async (file, title, sponsorName, startActive, coverImageURL) => {
+          if (!user || !profile) return;
+          await createAudioAd(user, profile, file, title, sponsorName, startActive, coverImageURL);
+          showNotice(
+            startActive
+              ? `Created and activated AD "${title}".`
+              : `Uploaded AD "${title}" as Inactive.`
+          );
+        }}
+        onToggleAdActive={async (ad, nextActive) => {
+          await toggleAdActive(ad, nextActive);
+          showNotice(
+            nextActive ? `Activated AD "${ad.title}".` : `Inactivated AD "${ad.title}".`
+          );
+        }}
+        onPlayAd={(ad) => void handlePlayAd(ad)}
+        onRequestDeleteAd={(ad) => setConfirmModal({ kind: 'ad', ad })}
         onSignOut={handleSignOut}
       />
 
@@ -1160,15 +1313,19 @@ function RDSAppContent() {
             ? `Permanently Remove "${confirmModal.user.username}"?`
             : confirmModal?.kind === 'channel'
             ? `Delete Radio Station "${confirmModal.channel.name}"?`
+            : confirmModal?.kind === 'ad'
+            ? `Delete AD "${confirmModal.ad.title}"?`
             : confirmModal?.kind === 'song'
             ? `Delete Song "${confirmModal.track.title}"?`
             : 'Confirm Deletion'
         }
         description={
           confirmModal?.kind === 'account'
-            ? `This permanently deletes @${confirmModal.user.username}'s account, profile, radio stations, uploaded songs, and audio data from the server and website. This action cannot be undone.`
+            ? `This permanently deletes @${confirmModal.user.username}'s account, profile, radio stations, uploaded songs, ADS, and audio data from the server and website. This action cannot be undone.`
             : confirmModal?.kind === 'channel'
             ? `This permanently deletes the radio station "${confirmModal.channel.name}" (${confirmModal.channel.frequency}), frees its FM frequency, and removes its private segments from the server.`
+            : confirmModal?.kind === 'ad'
+            ? `This permanently deletes the AD "${confirmModal.ad.title}" and its audio data from the server and website.`
             : confirmModal?.kind === 'song'
             ? `This permanently deletes "${confirmModal.track.title}" and its audio data from the server and website.`
             : ''
@@ -1178,6 +1335,8 @@ function RDSAppContent() {
             ? 'Yes, Remove Account'
             : confirmModal?.kind === 'channel'
             ? 'Delete Radio Station'
+            : confirmModal?.kind === 'ad'
+            ? 'Delete AD'
             : 'Delete Song'
         }
         onCancel={() => {

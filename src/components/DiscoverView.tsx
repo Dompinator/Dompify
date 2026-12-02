@@ -1,10 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { Ban, Crown, Headphones, Heart, Mic, Play, Radio, Search, Sliders, Trash2, Users } from 'lucide-react';
+import { Ban, Crown, Headphones, Heart, Mic, Play, Radio, Search, Trash2, Users } from 'lucide-react';
 import { RDS_IMAGES } from '../lib/assets';
 import { formatDuration } from '../lib/cooldowns';
 import { computeUniversalSyncState } from '../lib/universalSync';
 import { isUserCurrentlyBanned } from '../services/rdsService';
-import { GENRE_FILTER_OPTIONS, type AudioTrack, type PlaylistItem, type Podcast, type RadioChannel, type UserProfile } from '../types/rds';
+import { GENRE_FILTER_OPTIONS, type AudioAd, type AudioTrack, type PlaylistItem, type Podcast, type RadioChannel, type UserProfile } from '../types/rds';
 import { ChannelShieldCover } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
@@ -14,6 +14,7 @@ interface DiscoverViewProps {
   channels: RadioChannel[];
   users: UserProfile[];
   podcasts: Podcast[];
+  activeAds: AudioAd[];
   channelPlaylists: Record<string, PlaylistItem[]>;
   tracksById: Record<string, AudioTrack>;
   activeChannelId: string | null;
@@ -34,6 +35,7 @@ export function DiscoverView({
   channels,
   users,
   podcasts,
+  activeAds,
   channelPlaylists,
   tracksById,
   activeChannelId,
@@ -240,13 +242,20 @@ export function DiscoverView({
                 .map((it) => tracksById[it.trackId])
                 .filter(Boolean);
 
+              const channelAdsPool =
+                ch.adSelectionMode === 'selected'
+                  ? activeAds.filter((ad) => (ch.selectedAdIds || []).includes(ad.id))
+                  : activeAds;
+
               const sync = computeUniversalSyncState(
                 songs,
                 talks,
                 ch.layoutPattern,
                 nowMs,
                 ch.id,
-                ch.adsActive !== false
+                ch.adsActive !== false,
+                ch.adBreakSeconds,
+                channelAdsPool
               );
 
               const isTuned = activeChannelId === ch.id;
@@ -295,30 +304,31 @@ export function DiscoverView({
 
                     <div className="pt-3 border-t border-emerald-500/15 space-y-1.5">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-400">On Air (24/7 Sync)</span>
+                        <span className="text-slate-400">
+                          {sync.currentSlot?.kind === 'talk'
+                            ? 'Talk Break'
+                            : sync.currentSlot?.kind === 'ad'
+                            ? 'Ad Break (24/7 Sync)'
+                            : 'On Air (24/7 Sync)'}
+                        </span>
                         {sync.currentSlot && (
                           <span className="font-mono tabular-nums text-emerald-300">
-                            {formatDuration(sync.offsetSeconds)} /{' '}
-                            {formatDuration(sync.durationSeconds)}
+                            {sync.currentSlot.kind === 'talk' || sync.currentSlot.kind === 'ad'
+                              ? `${formatDuration(sync.remainingSeconds)} left`
+                              : `${formatDuration(sync.offsetSeconds)} / ${formatDuration(
+                                  sync.durationSeconds
+                                )}`}
                           </span>
                         )}
                       </div>
                       <div className="text-sm font-medium text-slate-100 truncate">
                         {sync.currentSlot
-                          ? `${sync.currentSlot.kind === 'talk' ? 'Talk: ' : ''}${
-                              sync.currentSlot.track.title
-                            }`
+                          ? sync.currentSlot.kind === 'talk'
+                            ? 'Talk Break'
+                            : sync.currentSlot.kind === 'ad'
+                            ? `Ad: ${sync.currentSlot.track.title}`
+                            : sync.currentSlot.track.title
                           : 'Awaiting playlist uploads'}
-                      </div>
-                      <div className="flex items-center gap-2 text-xs text-slate-400 truncate">
-                        <Sliders className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        <span className="truncate">
-                          {ch.layoutPattern
-                            .map((b) =>
-                              b === 'ad_break' ? 'Ad Break (Skip)' : b === 'song' ? 'Song' : 'Talk'
-                            )
-                            .join(' → ')}
-                        </span>
                       </div>
                     </div>
                   </div>

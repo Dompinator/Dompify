@@ -1,4 +1,10 @@
-import type { AudioTrack, PatternBlock, UniversalSyncState, UnrolledSlot } from '../types/rds';
+import type {
+  AudioAd,
+  AudioTrack,
+  PatternBlock,
+  UniversalSyncState,
+  UnrolledSlot,
+} from '../types/rds';
 
 // Universal fixed epoch so every listener worldwide computes identical 24/7 broadcast timestamps
 export const RDS_UNIVERSAL_EPOCH_MS = 1735689600000; // 2025-01-01T00:00:00.000Z
@@ -23,17 +29,42 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function pickRandomTrack(
-  pool: AudioTrack[],
-  lastTrackId: string | null,
+function pickRandomById<T extends { id: string }>(
+  pool: T[],
+  lastId: string | null,
   rand: () => number
-): AudioTrack {
+): T {
   if (pool.length === 1) return pool[0];
   let idx = Math.floor(rand() * pool.length);
-  if (pool[idx].id === lastTrackId) {
+  if (pool[idx].id === lastId) {
     idx = (idx + 1 + Math.floor(rand() * (pool.length - 1))) % pool.length;
   }
   return pool[idx];
+}
+
+export function adToAudioTrack(ad: AudioAd): AudioTrack {
+  return {
+    id: ad.id,
+    ownerId: ad.ownerId,
+    ownerName: ad.ownerName,
+    channelId: 'ads',
+    channelName: 'RDS Ad Break',
+    channelIsPublic: true,
+    kind: 'talk',
+    title: ad.title,
+    artistOrHost: ad.sponsorName || ad.ownerName,
+    fileName: ad.fileName,
+    mimeType: ad.mimeType,
+    fileSizeBytes: ad.fileSizeBytes,
+    durationSeconds: ad.durationSeconds,
+    visibility: 'public',
+    storageMode: ad.storageMode,
+    chunkCount: ad.chunkCount,
+    coverImageURL: ad.coverImageURL,
+    playCount: ad.playCount,
+    createdAtMs: ad.createdAtMs,
+    updatedAtMs: ad.updatedAtMs,
+  };
 }
 
 export function buildUnrolledSchedule(
@@ -41,25 +72,34 @@ export function buildUnrolledSchedule(
   talks: AudioTrack[],
   layoutPattern: PatternBlock[],
   channelSeedKey: string | number = 'rds',
-  adsActive = true
+  adsActive = true,
+  adBreakSeconds = 60,
+  adsPool: AudioAd[] = []
 ): { slots: UnrolledSlot[]; cycleDurationSeconds: number } {
   const pattern: PatternBlock[] =
     layoutPattern.length > 0 ? layoutPattern : ['song', 'talk', 'song', 'ad_break'];
 
-  // Sort deterministically by track ID so every client worldwide builds the identical schedule
+  // Sort deterministically by ID so every client worldwide builds the identical schedule
   const sortedSongs = [...songs].sort((a, b) => a.id.localeCompare(b.id));
   const sortedTalks = [...talks].sort((a, b) => a.id.localeCompare(b.id));
+  const sortedAds = adsActive
+    ? [...adsPool].filter((a) => a.isActive).sort((a, b) => a.id.localeCompare(b.id))
+    : [];
 
   const hasSongs = sortedSongs.length > 0;
   const hasTalks = sortedTalks.length > 0;
+  const hasAds = sortedAds.length > 0;
 
   if (!hasSongs && !hasTalks) {
     return { slots: [], cycleDurationSeconds: 0 };
   }
 
+  const normalizedBreakSec =
+    adBreakSeconds === 180 ? 180 : adBreakSeconds === 300 ? 300 : 60;
+
   const seedStr = `${String(channelSeedKey)}|${sortedSongs.map((s) => s.id).join(',')}|${sortedTalks
     .map((t) => t.id)
-    .join(',')}|${pattern.join(',')}`;
+    .join(',')}|${sortedAds.map((a) => a.id).join(',')}|${normalizedBreakSec}|${pattern.join(',')}`;
   const rand = mulberry32(hashString(seedStr));
 
   // Unroll 32 pattern passes with deterministic random selection so every listener stays 100% synced
@@ -69,22 +109,50 @@ export function buildUnrolledSchedule(
   let pendingAdSkip = false;
   let lastSongId: string | null = null;
   let lastTalkId: string | null = null;
+  let lastAdId: string | null = null;
 
   for (let pass = 0; pass < totalPasses; pass++) {
     for (let pIdx = 0; pIdx < pattern.length; pIdx++) {
       const block = pattern[pIdx];
 
       if (block === 'ad_break') {
-        if (adsActive) {
-          // Currently AD BREAK skips immediately to the next block when active
+        if (!adsActive) continue;
+        if (!hasAds) {
           pendingAdSkip = true;
+          continue;
         }
+
+        // Fill up to adBreakSeconds with whole, uncut ads (<= 30s each)
+        let breakElapsed = 0;
+        let guard = 0;
+        while (breakElapsed < normalizedBreakSec && guard < 20) {
+          guard += 1;
+          const ad: AudioAd = pickRandomById(sortedAds, lastAdId, rand);
+          const adDur = Math.min(30, Math.max(1, Math.ceil(ad.durationSeconds || 15)));
+          if (breakElapsed > 0 && breakElapsed + adDur > normalizedBreakSec) {
+            break;
+          }
+          lastAdId = ad.id;
+          slots.push({
+            slotIndex: slots.length,
+            patternIndex: pIdx,
+            kind: 'ad',
+            track: adToAudioTrack(ad),
+            ad,
+            startSec: timeCursor,
+            durationSec: adDur,
+            skippedAdBefore: false,
+          });
+          timeCursor += adDur;
+          breakElapsed += adDur;
+        }
+        pendingAdSkip = false;
         continue;
       }
 
       if (block === 'song') {
         if (!hasSongs) continue;
-        const track = pickRandomTrack(sortedSongs, lastSongId, rand);
+        const track: AudioTrack = pickRandomById(sortedSongs, lastSongId, rand);
         lastSongId = track.id;
         const dur = Math.max(1, Math.ceil(track.durationSeconds || 120));
         slots.push({
@@ -100,7 +168,7 @@ export function buildUnrolledSchedule(
         timeCursor += dur;
       } else if (block === 'talk') {
         if (!hasTalks) continue;
-        const track = pickRandomTrack(sortedTalks, lastTalkId, rand);
+        const track: AudioTrack = pickRandomById(sortedTalks, lastTalkId, rand);
         lastTalkId = track.id;
         const dur = Math.max(1, Math.ceil(track.durationSeconds || 90));
         slots.push({
@@ -154,14 +222,18 @@ export function computeUniversalSyncState(
   layoutPattern: PatternBlock[],
   nowMs = Date.now(),
   channelSeedKey: string | number = 0,
-  adsActive = true
+  adsActive = true,
+  adBreakSeconds = 60,
+  adsPool: AudioAd[] = []
 ): UniversalSyncState {
   const { slots, cycleDurationSeconds } = buildUnrolledSchedule(
     songs,
     talks,
     layoutPattern,
     channelSeedKey,
-    adsActive
+    adsActive,
+    adBreakSeconds,
+    adsPool
   );
 
   if (slots.length === 0 || cycleDurationSeconds <= 0) {

@@ -17,6 +17,7 @@ import {
   Music,
   Pencil,
   Play,
+  Power,
   Radio,
   ShieldAlert,
   Trash2,
@@ -24,10 +25,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { validateAudioFileFormat } from '../lib/audioValidator';
+import { validateAudioFileFormat, validateAudioUploadForRole } from '../lib/audioValidator';
 import { formatDuration } from '../lib/cooldowns';
 import { compressSquareImageToDataUrl, isUserCurrentlyBanned } from '../services/rdsService';
-import type { AudioTrack, Podcast, RadioChannel, TrackVisibility, UserProfile } from '../types/rds';
+import type { AudioAd, AudioTrack, Podcast, RadioChannel, TrackVisibility, UserProfile } from '../types/rds';
 import { ChannelShieldCover, SongCoverArt } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
@@ -41,6 +42,7 @@ interface UserProfileModalProps {
   userSongs: AudioTrack[];
   userChannels: RadioChannel[];
   userPodcasts: Podcast[];
+  userAds: AudioAd[];
   favoriteChannelIds: Set<string>;
   onClose: () => void;
   onPromotePro: (targetUser: UserProfile, nextTier: 'pro' | 'standard') => Promise<void>;
@@ -66,6 +68,16 @@ interface UserProfileModalProps {
   onOpenChannelMenu?: (channel: RadioChannel) => void;
   onRequestDeleteChannel?: (channel: RadioChannel) => void;
   onPlayPodcast: (podcast: Podcast) => void;
+  onUploadAd: (
+    file: File,
+    title: string,
+    sponsorName: string,
+    startActive: boolean,
+    coverImageURL?: string
+  ) => Promise<void>;
+  onToggleAdActive: (ad: AudioAd, nextActive: boolean) => Promise<void>;
+  onPlayAd: (ad: AudioAd) => void;
+  onRequestDeleteAd: (ad: AudioAd) => void;
   onSignOut?: () => Promise<void>;
 }
 
@@ -76,6 +88,7 @@ export function UserProfileModal({
   userSongs,
   userChannels,
   userPodcasts,
+  userAds,
   favoriteChannelIds,
   onClose,
   onPromotePro,
@@ -95,6 +108,10 @@ export function UserProfileModal({
   onOpenChannelMenu,
   onRequestDeleteChannel,
   onPlayPodcast,
+  onUploadAd,
+  onToggleAdActive,
+  onPlayAd,
+  onRequestDeleteAd,
   onSignOut,
 }: UserProfileModalProps) {
   const [activeTab, setActiveTab] = useState<ProfileSectionTab>('songs');
@@ -129,11 +146,24 @@ export function UserProfileModal({
   const [songNotice, setSongNotice] = useState<string | null>(null);
   const [uploadingSong, setUploadingSong] = useState(false);
 
+  // Profile ADS Upload form state
+  const [adFile, setAdFile] = useState<File | null>(null);
+  const [adDurationDetected, setAdDurationDetected] = useState<number | null>(null);
+  const [adTitle, setAdTitle] = useState('');
+  const [adSponsor, setAdSponsor] = useState('');
+  const [adStartActive, setAdStartActive] = useState(true);
+  const [adCoverURL, setAdCoverURL] = useState<string | undefined>(undefined);
+  const [adErr, setAdErr] = useState<string | null>(null);
+  const [adNotice, setAdNotice] = useState<string | null>(null);
+  const [uploadingAd, setUploadingAd] = useState(false);
+
   if (!profile) return null;
 
   const targetIsDompinator = profile.username.toLowerCase() === 'dompinator';
   const showAdminModeration = viewerIsDompinator && !isOwnProfile && !targetIsDompinator && !profile.isStarterDemo;
   const targetCurrentlyBanned = isUserCurrentlyBanned(profile);
+  const maxActiveAds = profile.planTier === 'pro' ? 3 : 1;
+  const activeAdCount = userAds.filter((a) => a.isActive).length;
 
   const handlePfpPick = async (file: File | null) => {
     if (!file) return;
@@ -148,22 +178,95 @@ export function UserProfileModal({
     }
   };
 
-  const handleSongFilePick = (file: File | null) => {
+  const handleSongFilePick = async (file: File | null) => {
     setSongErr(null);
     setSongNotice(null);
     if (!file) {
       setSongFile(null);
       return;
     }
-    const check = validateAudioFileFormat(file);
+    const check = validateAudioFileFormat(file, 'song');
     if (!check.ok) {
       setSongFile(null);
-      setSongErr(check.error || 'Only .mp3 and .m4a files are allowed.');
+      setSongErr(check.error || 'Only .mp3 and .m4a files over 1 minute are allowed.');
       return;
     }
-    setSongFile(file);
-    if (!songTitle.trim()) {
-      setSongTitle(file.name.replace(/\.(mp3|m4a)$/i, ''));
+    try {
+      await validateAudioUploadForRole(file, 'song');
+      setSongFile(file);
+      if (!songTitle.trim()) {
+        setSongTitle(file.name.replace(/\.(mp3|m4a)$/i, ''));
+      }
+    } catch (err) {
+      setSongFile(null);
+      setSongErr(err instanceof Error ? err.message : 'Songs must be over 1 minute.');
+    }
+  };
+
+  const handleAdFilePick = async (file: File | null) => {
+    setAdErr(null);
+    setAdNotice(null);
+    setAdDurationDetected(null);
+    if (!file) {
+      setAdFile(null);
+      return;
+    }
+    try {
+      const validated = await validateAudioUploadForRole(file, 'ad');
+      setAdFile(file);
+      setAdDurationDetected(validated.durationSeconds);
+      if (!adTitle.trim()) {
+        setAdTitle(file.name.replace(/\.(mp3|m4a|wav)$/i, ''));
+      }
+    } catch (err) {
+      setAdFile(null);
+      setAdErr(err instanceof Error ? err.message : 'Invalid AD audio file.');
+    }
+  };
+
+  const handleAdCoverPick = async (file: File | null) => {
+    if (!file) return;
+    setAdErr(null);
+    try {
+      const dataUrl = await compressSquareImageToDataUrl(file, 192);
+      setAdCoverURL(dataUrl);
+    } catch (err) {
+      setAdErr(err instanceof Error ? err.message : 'Unable to process AD picture.');
+    }
+  };
+
+  const handleUploadAdSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adFile) {
+      setAdErr('Choose an AD audio file first (.mp3/.m4a max 30s, or .wav under 20s).');
+      return;
+    }
+    const effectiveActive = activeAdCount >= maxActiveAds ? false : adStartActive;
+    setAdErr(null);
+    setAdNotice(null);
+    setUploadingAd(true);
+    try {
+      await onUploadAd(
+        adFile,
+        adTitle.trim() || adFile.name.replace(/\.(mp3|m4a|wav)$/i, ''),
+        adSponsor.trim() || profile.username,
+        effectiveActive,
+        adCoverURL
+      );
+      setAdFile(null);
+      setAdDurationDetected(null);
+      setAdTitle('');
+      setAdSponsor('');
+      setAdCoverURL(undefined);
+      setAdNotice(
+        effectiveActive
+          ? 'AD created and activated!'
+          : 'AD uploaded as Inactive (active limit reached or unchecked).'
+      );
+    } catch (err) {
+      setAdErr(err instanceof Error ? err.message : 'Unable to create AD.');
+    } finally {
+      setUploadingAd(false);
     }
   };
 
@@ -662,7 +765,7 @@ export function UserProfileModal({
               }`}
             >
               <Megaphone className="w-3.5 h-3.5" />
-              <span>ADS (soon)</span>
+              <span>ADS ({userAds.length})</span>
             </button>
           </div>
 
@@ -674,7 +777,7 @@ export function UserProfileModal({
                   Songs ({userSongs.length})
                 </h3>
                 <span className="text-xs text-slate-400">
-                  {isOwnProfile ? 'Upload .mp3 or .m4a (No .wav)' : `Public songs by ${profile.username}`}
+                  {isOwnProfile ? 'Upload .mp3 or .m4a (Over 1 minute)' : `Public songs by ${profile.username}`}
                 </span>
               </div>
 
@@ -701,13 +804,13 @@ export function UserProfileModal({
                     <div className="flex items-center gap-2 min-w-0">
                       <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
                       <span className="text-xs text-slate-300 truncate">
-                        {songFile ? songFile.name : 'Pick .mp3 or .m4a song...'}
+                        {songFile ? songFile.name : 'Pick .mp3 or .m4a song (over 1m)...'}
                       </span>
                     </div>
                     <input
                       type="file"
                       accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a"
-                      onChange={(e) => handleSongFilePick(e.target.files?.[0] || null)}
+                      onChange={(e) => void handleSongFilePick(e.target.files?.[0] || null)}
                       className="text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/20 file:text-emerald-200 cursor-pointer"
                     />
                   </div>
@@ -1027,18 +1130,226 @@ export function UserProfileModal({
             </div>
           )}
 
-          {/* SECTION 3: ADS (soon) */}
+          {/* SECTION 3: ADS */}
           {activeTab === 'ads' && (
-            <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-6 text-center space-y-2.5">
-              <div className="w-10 h-10 rounded-xl rds-emerald-material text-slate-950 flex items-center justify-center mx-auto">
-                <Megaphone className="w-5 h-5" />
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-lg font-semibold text-white">
+                    ADS ({userAds.length})
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    {isOwnProfile
+                      ? `MAX ${maxActiveAds} active AD${maxActiveAds > 1 ? 'S' : ''} (${
+                          profile.planTier === 'pro' ? 'PRO: 3 ADS' : 'Standard: 1 AD'
+                        }) · Max 30s (.mp3/.m4a) or under 20s (.wav)`
+                      : `Active ADS created by ${profile.username}`}
+                  </p>
+                </div>
+                {isOwnProfile && (
+                  <span className="font-mono tabular-nums text-xs px-2.5 py-1 rounded-md border border-emerald-500/30 bg-[#080E0C] text-emerald-300">
+                    {activeAdCount} / {maxActiveAds} Active ON
+                  </span>
+                )}
               </div>
-              <h3 className="font-display text-lg font-semibold text-white">
-                Creator ADS &amp; AD MENU (Coming Soon)
-              </h3>
-              <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
-                Publish public audio sponsor spots on your profile for radio channels to pick inside their AD MENU. Right now, scheduled AD BREAK blocks automatically skip on air.
-              </p>
+
+              {adErr && (
+                <div className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{adErr}</span>
+                </div>
+              )}
+              {adNotice && (
+                <div className="flex items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{adNotice}</span>
+                </div>
+              )}
+
+              {isOwnProfile && !profile.isStarterDemo && (
+                <form
+                  onSubmit={handleUploadAdSubmit}
+                  className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed border-emerald-500/30 px-3 py-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="text-xs text-slate-300 truncate">
+                        {adFile
+                          ? `${adFile.name}${
+                              adDurationDetected ? ` (${adDurationDetected}s)` : ''
+                            }`
+                          : 'Pick AD audio (.mp3/.m4a ≤30s or .wav <20s)...'}
+                      </span>
+                    </div>
+                    <input
+                      type="file"
+                      accept=".mp3,.m4a,.wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/x-wav"
+                      onChange={(e) => void handleAdFilePick(e.target.files?.[0] || null)}
+                      className="text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/20 file:text-emerald-200 cursor-pointer"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={adTitle}
+                      onChange={(e) => setAdTitle(e.target.value)}
+                      placeholder="AD Title"
+                      className="px-3 py-2 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
+                    />
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={adSponsor}
+                      onChange={(e) => setAdSponsor(e.target.value)}
+                      placeholder={`Sponsor / Brand (default: ${profile.username})`}
+                      className="px-3 py-2 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/25 bg-[#0B1210] text-xs text-emerald-200 hover:border-emerald-400 cursor-pointer">
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>{adCoverURL ? 'Picture Added' : 'Add AD Picture'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={(e) => void handleAdCoverPick(e.target.files?.[0] || null)}
+                          className="hidden"
+                        />
+                      </label>
+                      {adCoverURL && (
+                        <button
+                          type="button"
+                          onClick={() => setAdCoverURL(undefined)}
+                          className="text-xs text-slate-400 hover:text-red-300 cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={activeAdCount >= maxActiveAds ? false : adStartActive}
+                        disabled={activeAdCount >= maxActiveAds}
+                        onChange={(e) => setAdStartActive(e.target.checked)}
+                        className="accent-emerald-400"
+                      />
+                      <span>
+                        {activeAdCount >= maxActiveAds
+                          ? 'Upload as Inactive (limit reached)'
+                          : 'Set Active immediately'}
+                      </span>
+                    </label>
+
+                    <button
+                      type="submit"
+                      disabled={uploadingAd || !adFile}
+                      className="px-4 py-1.5 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                    >
+                      {uploadingAd ? 'Uploading...' : 'Create & Upload AD'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {userAds.length === 0 ? (
+                <p className="text-xs text-slate-400 py-3">
+                  No ADS uploaded yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-emerald-500/10 max-h-64 overflow-y-auto">
+                  {userAds.map((ad) => (
+                    <div
+                      key={ad.id}
+                      className={`py-2.5 flex items-center justify-between gap-3 text-sm ${
+                        !ad.isActive ? 'opacity-65' : ''
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <SongCoverArt
+                          coverImageURL={ad.coverImageURL}
+                          alt={ad.title}
+                          className="w-9 h-9 rounded-md"
+                          iconClassName="w-4 h-4"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-medium text-slate-100 truncate">{ad.title}</span>
+                            <span
+                              className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                                ad.isActive
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {ad.isActive ? 'Active' : 'Inactive'}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-400 font-mono tabular-nums truncate">
+                            {ad.sponsorName} · {formatDuration(ad.durationSeconds)} · {ad.playCount}{' '}
+                            plays
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onPlayAd(ad)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-200 text-xs font-medium hover:bg-emerald-500/25 cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" />
+                          Play
+                        </button>
+
+                        {isOwnProfile && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setAdErr(null);
+                              setAdNotice(null);
+                              try {
+                                await onToggleAdActive(ad, !ad.isActive);
+                              } catch (err) {
+                                setAdErr(
+                                  err instanceof Error ? err.message : 'Unable to toggle AD status.'
+                                );
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs cursor-pointer ${
+                              ad.isActive
+                                ? 'border-amber-500/35 text-amber-200 hover:border-amber-400'
+                                : 'border-emerald-500/35 text-emerald-200 hover:border-emerald-400'
+                            }`}
+                          >
+                            <Power className="w-3 h-3" />
+                            {ad.isActive ? 'Inactivate' : 'Activate'}
+                          </button>
+                        )}
+
+                        {(isOwnProfile || viewerIsDompinator) && (
+                          <button
+                            type="button"
+                            onClick={() => onRequestDeleteAd(ad)}
+                            title={`Delete ${ad.title}`}
+                            aria-label={`Delete ${ad.title}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-500/30 text-xs text-red-300 hover:bg-red-950/50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -68,7 +68,7 @@ export function SongBrowserView({
             Song Browser
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Public .mp3 and .m4a songs shared by RDS creators. Talk parts remain private to each individual radio channel. Each listen counts +1 Stream (1-minute cooldown).
+            Public .mp3 and .m4a songs (over 1 minute) shared by RDS creators. Talk parts remain private to each individual radio channel. Each listen counts +1 Stream (1-minute cooldown).
           </p>
         </div>
 

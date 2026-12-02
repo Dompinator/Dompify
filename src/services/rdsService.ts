@@ -26,7 +26,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
-import { extractAudioDuration, validateAudioFileFormat } from '../lib/audioValidator';
+import { validateAudioUploadForRole } from '../lib/audioValidator';
 import {
   base64ChunksToBlob,
   deleteLocalAudioBlob,
@@ -46,7 +46,11 @@ import {
 } from '../lib/cooldowns';
 import { STARTER_CHANNELS } from '../lib/seedData';
 import {
+  normalizeAdBreakSeconds,
   normalizeRadioGenre,
+  type AdBreakDurationSeconds,
+  type AdSelectionMode,
+  type AudioAd,
   type AudioTrack,
   type ChannelListener,
   type CoverType,
@@ -126,6 +130,7 @@ function mapUserDoc(uid: string, d: Record<string, unknown>): UserProfile {
     photoURL: d.photoURL ? String(d.photoURL) : undefined,
     planTier: (d.planTier as PlanTier) || 'standard',
     channelCount: Number(d.channelCount || 0),
+    activeAdCount: Number(d.activeAdCount || 0),
     totalPlays: Number(d.totalPlays || 0),
     totalStreams: Number(d.totalStreams || 0),
     isBanned: Boolean(d.isBanned),
@@ -257,6 +262,7 @@ export async function ensureUserProfile(
       ...(user.photoURL ? { photoURL: user.photoURL.slice(0, 500) } : {}),
       planTier: 'standard' as PlanTier,
       channelCount: 0,
+      activeAdCount: 0,
       totalPlays: 0,
       totalStreams: 0,
       createdAt: serverTimestamp(),
@@ -276,6 +282,7 @@ export async function ensureUserProfile(
       photoURL: profileData.photoURL,
       planTier: profileData.planTier,
       channelCount: 0,
+      activeAdCount: 0,
       totalPlays: 0,
       totalStreams: 0,
       createdAtMs: Date.now(),
@@ -403,7 +410,11 @@ function mapChannelDoc(id: string, d: Record<string, unknown>): RadioChannel {
       ? (d.layoutPattern as PatternBlock[])
       : ['song', 'talk', 'song', 'ad_break'],
     adsActive: d.adsActive !== false,
-    adBreakSeconds: Number(d.adBreakSeconds || 60),
+    adBreakSeconds: normalizeAdBreakSeconds(d.adBreakSeconds),
+    adSelectionMode: d.adSelectionMode === 'selected' ? 'selected' : 'random',
+    selectedAdIds: Array.isArray(d.selectedAdIds)
+      ? d.selectedAdIds.map(String).filter(Boolean).slice(0, 20)
+      : [],
     activeListeners: Number(d.activeListeners || 0),
     totalPlays: Number(d.totalPlays || 0),
     songCount: Number(d.songCount || 0),
@@ -627,6 +638,9 @@ export async function createRadioChannel(
     coverImageURL?: string;
     isPublic: boolean;
     layoutPattern: PatternBlock[];
+    adBreakSeconds?: AdBreakDurationSeconds;
+    adSelectionMode?: AdSelectionMode;
+    selectedAdIds?: string[];
   }
 ): Promise<string> {
   const maxAllowed = profile.planTier === 'pro' ? 3 : 1;
@@ -641,6 +655,9 @@ export async function createRadioChannel(
   const freqKey = await assertFrequencyAvailable(input.frequency);
   const channelId = makeId('ch');
   const path = `channels/${channelId}`;
+  const cleanSelectedAds = (input.selectedAdIds || [])
+    .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+    .slice(0, 20);
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'frequencies', freqKey), {
@@ -661,7 +678,9 @@ export async function createRadioChannel(
       isPublic: input.isPublic,
       layoutPattern: input.layoutPattern.slice(0, 12),
       adsActive: true,
-      adBreakSeconds: 60,
+      adBreakSeconds: normalizeAdBreakSeconds(input.adBreakSeconds),
+      adSelectionMode: input.adSelectionMode === 'selected' ? 'selected' : 'random',
+      selectedAdIds: cleanSelectedAds,
       activeListeners: 0,
       totalPlays: 0,
       songCount: 0,
@@ -695,6 +714,9 @@ export async function updateChannelSettings(
     isPublic: boolean;
     layoutPattern: PatternBlock[];
     adsActive?: boolean;
+    adBreakSeconds?: AdBreakDurationSeconds;
+    adSelectionMode?: AdSelectionMode;
+    selectedAdIds?: string[];
   }
 ): Promise<void> {
   const oldFreqKey = normalizeFrequencyKey(channel.frequency);
@@ -714,6 +736,13 @@ export async function updateChannelSettings(
       frequency: updates.frequency.trim().slice(0, 16),
     });
 
+    const cleanSelectedAds =
+      updates.selectedAdIds !== undefined
+        ? updates.selectedAdIds
+            .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+            .slice(0, 20)
+        : undefined;
+
     batch.update(doc(db, 'channels', channel.id), {
       name: updates.name.trim().slice(0, 64),
       tagline: updates.tagline.trim().slice(0, 140),
@@ -726,6 +755,13 @@ export async function updateChannelSettings(
       isPublic: updates.isPublic,
       layoutPattern: updates.layoutPattern.slice(0, 12),
       ...(updates.adsActive !== undefined ? { adsActive: updates.adsActive } : {}),
+      ...(updates.adBreakSeconds !== undefined
+        ? { adBreakSeconds: normalizeAdBreakSeconds(updates.adBreakSeconds) }
+        : {}),
+      ...(updates.adSelectionMode !== undefined
+        ? { adSelectionMode: updates.adSelectionMode === 'selected' ? 'selected' : 'random' }
+        : {}),
+      ...(cleanSelectedAds !== undefined ? { selectedAdIds: cleanSelectedAds } : {}),
       updatedAt: serverTimestamp(),
     });
 
@@ -938,18 +974,15 @@ export async function uploadAudioTrackToChannel(
   existingOrderCount: number,
   coverImageURL?: string
 ): Promise<AudioTrack> {
-  const validation = validateAudioFileFormat(file);
-  if (!validation.ok || !validation.normalizedMimeType) {
-    throw new Error(validation.error || 'Invalid audio file. Only .mp3 and .m4a are accepted.');
-  }
   if (file.size > MAX_FIRESTORE_AUDIO_BYTES) {
     throw new Error('Audio file exceeds the 65 MB limit.');
   }
 
+  const { normalizedMimeType, durationSeconds } = await validateAudioUploadForRole(file, kind);
+
   // Talk parts are strictly private to their channel
   const effectiveVisibility: TrackVisibility = kind === 'talk' ? 'channel_only' : visibility;
 
-  const durationSeconds = await extractAudioDuration(file);
   const chunks = await fileToBase64Chunks(file);
   if (chunks.length === 0 || chunks.length > MAX_FIRESTORE_CHUNKS) {
     throw new Error('Audio file is empty or exceeds the maximum chunk count (150 chunks).');
@@ -973,9 +1006,9 @@ export async function uploadAudioTrackToChannel(
       channelIsPublic: channel.isPublic,
       kind,
       title: title.trim().slice(0, 100),
-      artistOrHost: artistOrHost.trim().slice(0, 80),
+      artistOrHost: (kind === 'talk' ? channel.ownerName : artistOrHost).trim().slice(0, 80) || channel.ownerName.slice(0, 80),
       fileName: file.name.slice(0, 140),
-      mimeType: validation.normalizedMimeType,
+      mimeType: normalizedMimeType,
       fileSizeBytes: file.size,
       durationSeconds,
       visibility: effectiveVisibility,
@@ -1021,9 +1054,9 @@ export async function uploadAudioTrackToChannel(
       channelIsPublic: channel.isPublic,
       kind,
       title: title.trim(),
-      artistOrHost: artistOrHost.trim(),
+      artistOrHost: (kind === 'talk' ? channel.ownerName : artistOrHost).trim() || channel.ownerName,
       fileName: file.name,
-      mimeType: validation.normalizedMimeType,
+      mimeType: normalizedMimeType,
       fileSizeBytes: file.size,
       durationSeconds,
       visibility: effectiveVisibility,
@@ -1315,30 +1348,35 @@ export async function updateTrackDuration(
   }
 }
 
-export async function resolveTrackAudioSource(
-  track: AudioTrack
+async function resolveChunkedAudio(
+  id: string,
+  collectionName: 'tracks' | 'ads',
+  storageMode: string,
+  chunkCount: number,
+  mimeType: string,
+  title: string,
+  synthPresetId?: string
 ): Promise<{ kind: 'url'; url: string; revoke: boolean } | { kind: 'synth'; presetId: string }> {
-  if (track.storageMode === 'synth_preset') {
-    return { kind: 'synth', presetId: track.synthPresetId || 'emerald_pulse' };
+  if (storageMode === 'synth_preset') {
+    return { kind: 'synth', presetId: synthPresetId || 'emerald_pulse' };
   }
 
-  const localBlob = await getLocalAudioBlob(track.id);
+  const localBlob = await getLocalAudioBlob(id);
   if (localBlob) {
     return { kind: 'url', url: URL.createObjectURL(localBlob), revoke: true };
   }
 
-  if (track.storageMode === 'firestore_chunks' && track.chunkCount > 0) {
-    // Fetch each chunk directly by deterministic ID (uses `allow get` which checks parent track readability)
-    const chunks: string[] = new Array(track.chunkCount);
+  if (storageMode === 'firestore_chunks' && chunkCount > 0) {
+    const chunks: string[] = new Array(chunkCount);
     const CONCURRENCY = 8;
-    for (let start = 0; start < track.chunkCount; start += CONCURRENCY) {
-      const end = Math.min(start + CONCURRENCY, track.chunkCount);
+    for (let start = 0; start < chunkCount; start += CONCURRENCY) {
+      const end = Math.min(start + CONCURRENCY, chunkCount);
       const batchPromises: Promise<void>[] = [];
       for (let i = start; i < end; i++) {
         batchPromises.push(
-          getDoc(doc(db, 'tracks', track.id, 'chunks', `chunk_${i}`)).then((snap) => {
+          getDoc(doc(db, collectionName, id, 'chunks', `chunk_${i}`)).then((snap) => {
             if (!snap.exists()) {
-              throw new Error(`Missing audio chunk ${i} for "${track.title}".`);
+              throw new Error(`Missing audio chunk ${i} for "${title}".`);
             }
             chunks[i] = String(snap.data().dataBase64 || '');
           })
@@ -1348,14 +1386,41 @@ export async function resolveTrackAudioSource(
     }
 
     if (chunks.length > 0 && chunks.every((c) => c.length > 0)) {
-      const blob = base64ChunksToBlob(chunks, track.mimeType);
-      await saveAudioBlobLocally(track.id, blob);
+      const blob = base64ChunksToBlob(chunks, mimeType);
+      await saveAudioBlobLocally(id, blob);
       return { kind: 'url', url: URL.createObjectURL(blob), revoke: true };
     }
   }
 
   throw new Error(
-    `Audio data for "${track.title}" could not be loaded on this device. Please re-upload the .mp3 or .m4a file so it syncs across devices.`
+    `Audio data for "${title}" could not be loaded on this device. Please re-upload it so it syncs across devices.`
+  );
+}
+
+export async function resolveTrackAudioSource(
+  track: AudioTrack
+): Promise<{ kind: 'url'; url: string; revoke: boolean } | { kind: 'synth'; presetId: string }> {
+  return resolveChunkedAudio(
+    track.id,
+    'tracks',
+    track.storageMode,
+    track.chunkCount,
+    track.mimeType,
+    track.title,
+    track.synthPresetId
+  );
+}
+
+export async function resolveAdAudioSource(
+  ad: AudioAd
+): Promise<{ kind: 'url'; url: string; revoke: boolean } | { kind: 'synth'; presetId: string }> {
+  return resolveChunkedAudio(
+    ad.id,
+    'ads',
+    ad.storageMode,
+    ad.chunkCount,
+    ad.mimeType,
+    ad.title
   );
 }
 
@@ -1438,15 +1503,12 @@ export async function uploadSongToProfile(
   visibility: TrackVisibility,
   coverImageURL?: string
 ): Promise<AudioTrack> {
-  const validation = validateAudioFileFormat(file);
-  if (!validation.ok || !validation.normalizedMimeType) {
-    throw new Error(validation.error || 'Invalid audio file. Only .mp3 and .m4a are accepted.');
-  }
   if (file.size > MAX_FIRESTORE_AUDIO_BYTES) {
     throw new Error('Audio file exceeds the 65 MB limit.');
   }
 
-  const durationSeconds = await extractAudioDuration(file);
+  const { normalizedMimeType, durationSeconds } = await validateAudioUploadForRole(file, 'song');
+
   const chunks = await fileToBase64Chunks(file);
   if (chunks.length === 0 || chunks.length > MAX_FIRESTORE_CHUNKS) {
     throw new Error('Audio file is empty or exceeds the maximum chunk count (150 chunks).');
@@ -1471,7 +1533,7 @@ export async function uploadSongToProfile(
       title: title.trim().slice(0, 100),
       artistOrHost: artist.trim().slice(0, 80),
       fileName: file.name.slice(0, 140),
-      mimeType: validation.normalizedMimeType,
+      mimeType: normalizedMimeType,
       fileSizeBytes: file.size,
       durationSeconds,
       visibility,
@@ -1497,7 +1559,7 @@ export async function uploadSongToProfile(
       title: title.trim(),
       artistOrHost: artist.trim(),
       fileName: file.name,
-      mimeType: validation.normalizedMimeType,
+      mimeType: normalizedMimeType,
       fileSizeBytes: file.size,
       durationSeconds,
       visibility,
@@ -1510,6 +1572,291 @@ export async function uploadSongToProfile(
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+// ---------- User-Created Audio ADS (.mp3/.m4a max 30s, or .wav < 20s; cap 1 Standard / 3 PRO) ----------
+
+function mapAdDoc(id: string, d: Record<string, unknown>): AudioAd {
+  return {
+    id,
+    ownerId: String(d.ownerId || ''),
+    ownerName: String(d.ownerName || 'Creator'),
+    title: String(d.title || 'Untitled Ad'),
+    sponsorName: String(d.sponsorName || d.ownerName || 'Sponsor'),
+    fileName: String(d.fileName || 'ad.mp3'),
+    mimeType: String(d.mimeType || 'audio/mpeg'),
+    fileSizeBytes: Number(d.fileSizeBytes || 0),
+    durationSeconds: Number(d.durationSeconds || 15),
+    isActive: d.isActive !== false,
+    storageMode: (d.storageMode as AudioAd['storageMode']) || 'firestore_chunks',
+    chunkCount: Number(d.chunkCount || 0),
+    coverImageURL: d.coverImageURL ? String(d.coverImageURL) : undefined,
+    playCount: Number(d.playCount || 0),
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
+export function subscribeActiveAds(onData: (ads: AudioAd[]) => void): Unsubscribe {
+  const path = 'ads';
+  const q = query(collection(db, 'ads'), where('isActive', '==', true));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapAdDoc(d.id, d.data()))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function subscribeUserAds(
+  uid: string,
+  includeInactive: boolean,
+  onData: (ads: AudioAd[]) => void
+): Unsubscribe {
+  const path = 'ads';
+  const q = includeInactive
+    ? query(collection(db, 'ads'), where('ownerId', '==', uid))
+    : query(collection(db, 'ads'), where('ownerId', '==', uid), where('isActive', '==', true));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapAdDoc(d.id, d.data()))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+async function writeAdChunksBatched(
+  adId: string,
+  ownerId: string,
+  isReadablePublic: boolean,
+  chunks: string[]
+): Promise<void> {
+  const BATCH_CHUNK_COUNT = 8;
+  for (let start = 0; start < chunks.length; start += BATCH_CHUNK_COUNT) {
+    const batch = writeBatch(db);
+    const end = Math.min(start + BATCH_CHUNK_COUNT, chunks.length);
+    for (let idx = start; idx < end; idx++) {
+      batch.set(doc(db, 'ads', adId, 'chunks', `chunk_${idx}`), {
+        adId,
+        ownerId,
+        isReadablePublic,
+        index: idx,
+        dataBase64: chunks[idx],
+      });
+    }
+    await batch.commit();
+  }
+}
+
+export async function createAudioAd(
+  user: User,
+  profile: UserProfile,
+  file: File,
+  title: string,
+  sponsorName: string,
+  startActive: boolean,
+  coverImageURL?: string
+): Promise<AudioAd> {
+  const MAX_AD_BYTES = 20 * 1024 * 1024;
+  if (file.size > MAX_AD_BYTES) {
+    throw new Error('AD audio file exceeds the 20 MB limit.');
+  }
+
+  const { normalizedMimeType, durationSeconds } = await validateAudioUploadForRole(file, 'ad');
+
+  const userRef = doc(db, 'users', user.uid);
+  const userSnap = await getDoc(userRef);
+  const currentActiveAds = Number(userSnap.data()?.activeAdCount ?? profile.activeAdCount ?? 0);
+  const planTier = (userSnap.data()?.planTier as PlanTier) || profile.planTier;
+  const maxActiveAds = planTier === 'pro' ? 3 : 1;
+
+  if (startActive && currentActiveAds >= maxActiveAds) {
+    throw new Error(
+      planTier === 'pro'
+        ? 'PRO accounts can have MAX 3 active ADS at a time. Inactivate one first or upload as Inactive.'
+        : 'Standard accounts can have MAX 1 active AD at a time (PRO allows 3). Inactivate your current AD first or upload as Inactive.'
+    );
+  }
+
+  const chunks = await fileToBase64Chunks(file);
+  if (chunks.length === 0 || chunks.length > MAX_FIRESTORE_CHUNKS) {
+    throw new Error('AD audio file is empty or exceeds the maximum chunk count.');
+  }
+
+  const adId = makeId('ad');
+  const path = `ads/${adId}`;
+  await saveAudioBlobLocally(adId, file);
+
+  const cleanTitle = title.trim().slice(0, 100) || file.name.replace(/\.(mp3|m4a|wav)$/i, '').slice(0, 100);
+  const cleanSponsor = sponsorName.trim().slice(0, 80) || profile.username.slice(0, 80);
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'ads', adId), {
+      id: adId,
+      ownerId: user.uid,
+      ownerName: profile.username.slice(0, 80),
+      title: cleanTitle,
+      sponsorName: cleanSponsor,
+      fileName: file.name.slice(0, 140),
+      mimeType: normalizedMimeType,
+      fileSizeBytes: file.size,
+      durationSeconds,
+      isActive: startActive,
+      storageMode: 'firestore_chunks',
+      chunkCount: chunks.length,
+      ...(coverImageURL ? { coverImageURL: coverImageURL.slice(0, 149000) } : {}),
+      playCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    if (startActive) {
+      batch.update(userRef, {
+        activeAdCount: currentActiveAds + 1,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+
+    await writeAdChunksBatched(adId, user.uid, startActive, chunks);
+
+    return {
+      id: adId,
+      ownerId: user.uid,
+      ownerName: profile.username,
+      title: cleanTitle,
+      sponsorName: cleanSponsor,
+      fileName: file.name,
+      mimeType: normalizedMimeType,
+      fileSizeBytes: file.size,
+      durationSeconds,
+      isActive: startActive,
+      storageMode: 'firestore_chunks',
+      chunkCount: chunks.length,
+      coverImageURL,
+      playCount: 0,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleAdActive(ad: AudioAd, nextActive: boolean): Promise<void> {
+  if (ad.isActive === nextActive) return;
+  const path = `ads/${ad.id}`;
+  try {
+    const ownerRef = doc(db, 'users', ad.ownerId);
+    const ownerSnap = await getDoc(ownerRef);
+    const currentActive = Number(ownerSnap.data()?.activeAdCount || 0);
+    const ownerTier = (ownerSnap.data()?.planTier as PlanTier) || 'standard';
+    const maxActiveAds = ownerTier === 'pro' ? 3 : 1;
+
+    if (nextActive && currentActive >= maxActiveAds) {
+      throw new Error(
+        ownerTier === 'pro'
+          ? 'PRO accounts can have MAX 3 active ADS on at a time. Inactivate another AD first.'
+          : 'Standard accounts can have MAX 1 active AD on at a time (PRO unlocks 3 ADS). Inactivate your other AD first.'
+      );
+    }
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'ads', ad.id), {
+      isActive: nextActive,
+      updatedAt: serverTimestamp(),
+    });
+    if (ownerSnap.exists()) {
+      batch.update(ownerRef, {
+        activeAdCount: nextActive ? currentActive + 1 : Math.max(0, currentActive - 1),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (ad.storageMode === 'firestore_chunks' && ad.chunkCount > 0) {
+      const chunksSnap = await getDocs(
+        query(collection(db, 'ads', ad.id, 'chunks'), where('ownerId', '==', ad.ownerId))
+      );
+      for (const c of chunksSnap.docs) {
+        batch.update(c.ref, { isReadablePublic: nextActive });
+      }
+    }
+
+    await batch.commit();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('MAX')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAudioAd(ad: AudioAd): Promise<void> {
+  const path = `ads/${ad.id}`;
+  try {
+    const chunksSnap = await getDocs(collection(db, 'ads', ad.id, 'chunks'));
+    if (!chunksSnap.empty) {
+      await commitDeletesChunked(chunksSnap.docs.map((c) => c.ref));
+    }
+
+    const ownerRef = doc(db, 'users', ad.ownerId);
+    const ownerSnap = await getDoc(ownerRef);
+    const currentActive = Number(ownerSnap.data()?.activeAdCount || 0);
+
+    const batch = writeBatch(db);
+    if (ad.isActive && ownerSnap.exists() && currentActive > 0) {
+      batch.update(ownerRef, {
+        activeAdCount: currentActive - 1,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    batch.delete(doc(db, 'ads', ad.id));
+    await batch.commit();
+    await deleteLocalAudioBlob(ad.id);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function recordAdStreamWithCooldown(ad: AudioAd): Promise<void> {
+  if (!canCountTrackStream(ad.id)) return;
+  markTrackStreamed(ad.id);
+  if (auth.currentUser && ad.isActive) {
+    try {
+      await updateDoc(doc(db, 'ads', ad.id), {
+        playCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal counter update
+    }
+  }
+}
+
+export async function addAdToChannel(channel: RadioChannel, ad: AudioAd): Promise<void> {
+  const path = `channels/${channel.id}`;
+  const currentSelected = channel.selectedAdIds || [];
+  if (currentSelected.includes(ad.id) && channel.adSelectionMode === 'selected') {
+    return;
+  }
+  const nextSelected = Array.from(new Set([...currentSelected, ad.id])).slice(0, 20);
+  try {
+    await updateDoc(doc(db, 'channels', channel.id), {
+      adSelectionMode: 'selected',
+      selectedAdIds: nextSelected,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -1700,15 +2047,16 @@ export async function clearExpiredBan(uid: string): Promise<void> {
 export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise<void> {
   const path = `users/${targetUser.uid}`;
   try {
-    const [channelsSnap, tracksSnap, favsSnap, warnsSnap] = await Promise.all([
+    const [channelsSnap, tracksSnap, adsSnap, favsSnap, warnsSnap] = await Promise.all([
       getDocs(query(collection(db, 'channels'), where('ownerId', '==', targetUser.uid))),
       getDocs(query(collection(db, 'tracks'), where('ownerId', '==', targetUser.uid))),
+      getDocs(query(collection(db, 'ads'), where('ownerId', '==', targetUser.uid))),
       getDocs(collection(db, 'users', targetUser.uid, 'favorites')),
       getDocs(collection(db, 'users', targetUser.uid, 'warnings')),
     ]);
 
     const refsToDelete: DocumentReference[] = [];
-    const deletedTrackIds: string[] = [];
+    const deletedAudioIds: string[] = [];
 
     for (const chDoc of channelsSnap.docs) {
       const [plSnap, lsSnap] = await Promise.all([
@@ -1731,7 +2079,13 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
       const chunksSnap = await getDocs(collection(db, 'tracks', tDoc.id, 'chunks'));
       chunksSnap.docs.forEach((c) => refsToDelete.push(c.ref));
       refsToDelete.push(tDoc.ref);
-      deletedTrackIds.push(tDoc.id);
+      deletedAudioIds.push(tDoc.id);
+    }
+
+    for (const adDoc of adsSnap.docs) {
+      const chunksSnap = await getDocs(collection(db, 'ads', adDoc.id, 'chunks'));
+      chunksSnap.docs.forEach((c) => refsToDelete.push(c.ref));
+      deletedAudioIds.push(adDoc.id);
     }
 
     favsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
@@ -1748,7 +2102,7 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
       await commitDeletesChunked(refsToDelete);
     }
 
-    // Write tombstone + delete user doc & owned channels atomically so !existsAfter(users/{uid}) passes
+    // Write tombstone + delete user doc, owned channels, & owned ads atomically so !existsAfter(users/{uid}) passes
     const finalBatch = writeBatch(db);
     finalBatch.set(doc(db, 'removedAccounts', targetUser.uid), {
       uid: targetUser.uid,
@@ -1757,11 +2111,14 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
     for (const chDoc of channelsSnap.docs) {
       finalBatch.delete(chDoc.ref);
     }
+    for (const adDoc of adsSnap.docs) {
+      finalBatch.delete(adDoc.ref);
+    }
     finalBatch.delete(doc(db, 'users', targetUser.uid));
     await finalBatch.commit();
 
-    for (const tid of deletedTrackIds) {
-      await deleteLocalAudioBlob(tid);
+    for (const id of deletedAudioIds) {
+      await deleteLocalAudioBlob(id);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);

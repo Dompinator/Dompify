@@ -59,7 +59,8 @@ export function SongDetailModal({
 
   const creatorName = creatorProfile?.username || track.ownerName;
   const creatorPhoto = creatorProfile?.photoURL;
-  const ext = track.fileName.toLowerCase().endsWith('.m4a') ? '.m4a' : '.mp3';
+  const lowerName = track.fileName.toLowerCase();
+  const ext = lowerName.endsWith('.wav') ? '.wav' : lowerName.endsWith('.m4a') ? '.m4a' : '.mp3';
 
   const handleCoverPick = async (file: File | null) => {
     if (!file) return;
@@ -251,7 +252,7 @@ export function SongDetailModal({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="space-y-1 block">
+              <label className={`space-y-1 block ${track.kind === 'talk' ? 'sm:col-span-2' : ''}`}>
                 <span className="text-[11px] text-slate-400">Title</span>
                 <input
                   type="text"
@@ -263,19 +264,19 @@ export function SongDetailModal({
                 />
               </label>
 
-              <label className="space-y-1 block">
-                <span className="text-[11px] text-slate-400">
-                  {track.kind === 'talk' ? 'Host' : 'Artist'}
-                </span>
-                <input
-                  type="text"
-                  required
-                  maxLength={80}
-                  value={artist}
-                  onChange={(e) => setArtist(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
-                />
-              </label>
+              {track.kind === 'song' && (
+                <label className="space-y-1 block">
+                  <span className="text-[11px] text-slate-400">Artist</span>
+                  <input
+                    type="text"
+                    required
+                    maxLength={80}
+                    value={artist}
+                    onChange={(e) => setArtist(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
+                  />
+                </label>
+              )}
             </div>
 
             {track.kind === 'song' && (

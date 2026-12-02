@@ -11,7 +11,17 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { compressSquareImageToDataUrl } from '../services/rdsService';
-import { RADIO_GENRES, type CoverType, type PatternBlock, type RadioChannel, type RadioGenre, type UserProfile } from '../types/rds';
+import {
+  AD_BREAK_DURATION_OPTIONS,
+  RADIO_GENRES,
+  type AdBreakDurationSeconds,
+  type AdSelectionMode,
+  type CoverType,
+  type PatternBlock,
+  type RadioChannel,
+  type RadioGenre,
+  type UserProfile,
+} from '../types/rds';
 import { ChannelShieldCover } from './HexShieldArt';
 
 interface MyChannelsViewProps {
@@ -30,6 +40,8 @@ interface MyChannelsViewProps {
     coverImageURL?: string;
     isPublic: boolean;
     layoutPattern: PatternBlock[];
+    adBreakSeconds: AdBreakDurationSeconds;
+    adSelectionMode: AdSelectionMode;
   }) => Promise<string>;
   onOpenDashboard: (channelId: string) => void;
   onOpenChannelMenu?: (channel: RadioChannel) => void;
@@ -38,7 +50,7 @@ interface MyChannelsViewProps {
 
 const PATTERN_PRESETS: { label: string; pattern: PatternBlock[] }[] = [
   {
-    label: 'Song · Talk · Song · 1m Ad Break',
+    label: 'Song · Talk · Song · Ad Break',
     pattern: ['song', 'talk', 'song', 'ad_break'],
   },
   {
@@ -71,6 +83,8 @@ export function MyChannelsView({
   const [coverImageURL, setCoverImageURL] = useState<string | undefined>(undefined);
   const [isPublic, setIsPublic] = useState(true);
   const [presetIdx, setPresetIdx] = useState(0);
+  const [adBreakSeconds, setAdBreakSeconds] = useState<AdBreakDurationSeconds>(60);
+  const [adSelectionMode, setAdSelectionMode] = useState<AdSelectionMode>('random');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [quotaNotice, setQuotaNotice] = useState<string | null>(null);
@@ -133,6 +147,8 @@ export function MyChannelsView({
         coverImageURL,
         isPublic,
         layoutPattern: PATTERN_PRESETS[presetIdx].pattern,
+        adBreakSeconds,
+        adSelectionMode,
       });
       setName('');
       setTagline('');
@@ -335,6 +351,33 @@ export function MyChannelsView({
                     {p.label}
                   </option>
                 ))}
+              </select>
+            </label>
+
+            <label className="space-y-1.5 block">
+              <span className="text-xs font-medium text-slate-300">AD Break Duration</span>
+              <select
+                value={adBreakSeconds}
+                onChange={(e) => setAdBreakSeconds(Number(e.target.value) as AdBreakDurationSeconds)}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
+              >
+                {AD_BREAK_DURATION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1.5 block">
+              <span className="text-xs font-medium text-slate-300">AD Selection Mode</span>
+              <select
+                value={adSelectionMode}
+                onChange={(e) => setAdSelectionMode(e.target.value as AdSelectionMode)}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
+              >
+                <option value="random">RANDOM (Pick random active AD every break)</option>
+                <option value="selected">Selected ADS (Pick in Dashboard ADS Menu)</option>
               </select>
             </label>
 
