@@ -1,0 +1,551 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public creator profile storing username, planTier (standard/pro), Plays, and Streams",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "planTier": {
+          "type": "string",
+          "enum": ["standard", "pro"]
+        },
+        "channelCount": {
+          "type": "integer"
+        },
+        "totalPlays": {
+          "type": "integer"
+        },
+        "totalStreams": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "displayName",
+        "planTier",
+        "channelCount",
+        "totalPlays",
+        "totalStreams",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UsernameReservation": {
+      "title": "UsernameReservation",
+      "description": "Unique lowercase username reservation mapped to owner UID",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32
+        }
+      },
+      "required": ["uid", "username"]
+    },
+    "FrequencyReservation": {
+      "title": "FrequencyReservation",
+      "description": "Unique FM frequency reservation mapped to a specific radio channel",
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "frequency": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16
+        }
+      },
+      "required": ["channelId", "ownerId", "frequency"]
+    },
+    "RadioChannel": {
+      "title": "RadioChannel",
+      "description": "Public or private radio broadcast channel with a recurring layout pattern",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "tagline": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "genre": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "frequency": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16
+        },
+        "coverType": {
+          "type": "string",
+          "enum": ["emerald_shield", "podcast_mic", "hex_grid"]
+        },
+        "coverImageURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "layoutPattern": {
+          "type": "array"
+        },
+        "adsActive": {
+          "type": "boolean"
+        },
+        "adBreakSeconds": {
+          "type": "integer"
+        },
+        "activeListeners": {
+          "type": "integer"
+        },
+        "totalPlays": {
+          "type": "integer"
+        },
+        "songCount": {
+          "type": "integer"
+        },
+        "talkCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "name",
+        "tagline",
+        "genre",
+        "frequency",
+        "coverType",
+        "isPublic",
+        "layoutPattern",
+        "adBreakSeconds",
+        "activeListeners",
+        "totalPlays",
+        "songCount",
+        "talkCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Podcast": {
+      "title": "Podcast",
+      "description": "Podcast episode entry with creator reference and play counter",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "ownerPhotoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "durationSeconds": {
+          "type": "integer"
+        },
+        "plays": {
+          "type": "integer"
+        },
+        "synthPresetId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerUsername",
+        "title",
+        "description",
+        "category",
+        "durationSeconds",
+        "plays",
+        "createdAt"
+      ]
+    },
+    "AudioTrack": {
+      "title": "AudioTrack",
+      "description": "Uploaded .mp3 or .m4a song or talk segment, strictly rejecting .wav files",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "channelIsPublic": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["song", "talk"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "artistOrHost": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 140,
+          "pattern": "^.*\\.(mp3|m4a)$"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac"]
+        },
+        "fileSizeBytes": {
+          "type": "integer"
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["channel_only", "public"]
+        },
+        "storageMode": {
+          "type": "string",
+          "enum": ["firestore_chunks", "local_indexeddb", "synth_preset"]
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "synthPresetId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "coverImageURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "playCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "channelId",
+        "channelName",
+        "channelIsPublic",
+        "kind",
+        "title",
+        "artistOrHost",
+        "fileName",
+        "mimeType",
+        "fileSizeBytes",
+        "durationSeconds",
+        "visibility",
+        "storageMode",
+        "chunkCount",
+        "playCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlaylistItem": {
+      "title": "PlaylistItem",
+      "description": "Track assignment inside a specific radio channel rotation",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelIsPublic": {
+          "type": "boolean"
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["song", "talk"]
+        },
+        "orderIndex": {
+          "type": "integer"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "channelId", "ownerId", "channelIsPublic", "trackId", "kind", "orderIndex", "addedAt"]
+    },
+    "AudioChunk": {
+      "title": "AudioChunk",
+      "description": "Base64-encoded chunk of an uploaded .mp3 or .m4a file for cross-device playback",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isReadablePublic": {
+          "type": "boolean"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600000
+        }
+      },
+      "required": ["trackId", "ownerId", "isReadablePublic", "index", "dataBase64"]
+    },
+    "ChannelListener": {
+      "title": "ChannelListener",
+      "description": "Active authenticated listener presence record for a channel",
+      "type": "object",
+      "properties": {
+        "listenerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelIsPublic": {
+          "type": "boolean"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["listenerId", "channelId", "ownerId", "channelIsPublic", "displayName", "lastSeenAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public creator profiles storing username, planTier, Plays, and Streams"
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameReservation" },
+      "description": "Unique username reservation index"
+    },
+    "/frequencies/{freqKey}": {
+      "schema": { "$ref": "#/entities/FrequencyReservation" },
+      "description": "Unique FM frequency reservation index per radio channel"
+    },
+    "/channels/{channelId}": {
+      "schema": { "$ref": "#/entities/RadioChannel" },
+      "description": "Radio channels with broadcast layout pattern and visibility"
+    },
+    "/channels/{channelId}/playlistItems/{itemId}": {
+      "schema": { "$ref": "#/entities/PlaylistItem" },
+      "description": "Songs and talking parts assigned to a specific radio channel"
+    },
+    "/channels/{channelId}/listeners/{listenerId}": {
+      "schema": { "$ref": "#/entities/ChannelListener" },
+      "description": "Active listener presence records for a channel"
+    },
+    "/podcasts/{podcastId}": {
+      "schema": { "$ref": "#/entities/Podcast" },
+      "description": "Podcast directory entries with creator reference and play counts"
+    },
+    "/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/AudioTrack" },
+      "description": "Uploaded .mp3 and .m4a songs and talking segments"
+    },
+    "/tracks/{trackId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AudioChunk" },
+      "description": "Chunked base64 audio payloads for cross-device .mp3/.m4a playback"
+    }
+  }
+}

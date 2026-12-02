@@ -1,0 +1,531 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Dompinator account (by verified admin email OR reserved Dompinator username doc)
+    function isDompinator() {
+      return isSignedIn() && (
+        (isVerified() && request.auth.token.email == 'codompic@gmail.com') ||
+        (exists(/databases/$(database)/documents/usernames/dompinator) &&
+         get(/databases/$(database)/documents/usernames/dompinator).data.uid == request.auth.uid)
+      );
+    }
+
+    // Validation Blueprints
+    function isValidUser(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'username', 'displayName', 'planTier', 'channelCount',
+          'totalPlays', 'totalStreams', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'photoURL', 'planTier', 'channelCount',
+          'totalPlays', 'totalStreams', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.username is string
+        && data.username.size() >= 2
+        && data.username.size() <= 32
+        && data.username.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 150000))
+        && data.planTier is string
+        && data.planTier in ['standard', 'pro']
+        && data.channelCount is int
+        && data.channelCount >= 0
+        && data.channelCount <= 3
+        && data.totalPlays is int
+        && data.totalPlays >= 0
+        && data.totalStreams is int
+        && data.totalStreams >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChannel(data, channelId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'name', 'tagline', 'genre', 'frequency',
+          'coverType', 'isPublic', 'layoutPattern', 'adBreakSeconds',
+          'activeListeners', 'totalPlays', 'songCount', 'talkCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'name', 'tagline', 'genre', 'frequency',
+          'coverType', 'coverImageURL', 'isPublic', 'layoutPattern', 'adsActive', 'adBreakSeconds',
+          'activeListeners', 'totalPlays', 'songCount', 'talkCount', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == channelId
+        && isValidId(data.ownerId)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 64
+        && data.tagline is string
+        && data.tagline.size() <= 140
+        && data.genre is string
+        && data.genre.size() >= 1
+        && data.genre.size() <= 40
+        && data.frequency is string
+        && data.frequency.size() >= 2
+        && data.frequency.size() <= 16
+        && data.coverType is string
+        && data.coverType in ['emerald_shield', 'podcast_mic', 'hex_grid']
+        && (!('coverImageURL' in data) || (data.coverImageURL is string && data.coverImageURL.size() <= 150000))
+        && data.isPublic is bool
+        && data.layoutPattern is list
+        && data.layoutPattern.size() >= 1
+        && data.layoutPattern.size() <= 12
+        && data.layoutPattern[0] is string
+        && data.layoutPattern.hasOnly(['song', 'talk', 'ad_break'])
+        && (!('adsActive' in data) || data.adsActive is bool)
+        && data.adBreakSeconds is int
+        && data.adBreakSeconds >= 10
+        && data.adBreakSeconds <= 600
+        && data.activeListeners is int
+        && data.activeListeners >= 0
+        && data.totalPlays is int
+        && data.totalPlays >= 0
+        && data.songCount is int
+        && data.songCount >= 0
+        && data.talkCount is int
+        && data.talkCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTrack(data, trackId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'channelId', 'channelName', 'channelIsPublic',
+          'kind', 'title', 'artistOrHost', 'fileName', 'mimeType', 'fileSizeBytes',
+          'durationSeconds', 'visibility', 'storageMode', 'chunkCount', 'playCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'channelId', 'channelName', 'channelIsPublic',
+          'kind', 'title', 'artistOrHost', 'fileName', 'mimeType', 'fileSizeBytes',
+          'durationSeconds', 'visibility', 'storageMode', 'chunkCount', 'synthPresetId',
+          'coverImageURL', 'playCount', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == trackId
+        && isValidId(data.ownerId)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && isValidId(data.channelId)
+        && data.channelName is string
+        && data.channelName.size() >= 1
+        && data.channelName.size() <= 64
+        && data.channelIsPublic is bool
+        && data.kind is string
+        && data.kind in ['song', 'talk']
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 100
+        && data.artistOrHost is string
+        && data.artistOrHost.size() >= 1
+        && data.artistOrHost.size() <= 80
+        && data.fileName is string
+        && data.fileName.size() >= 5
+        && data.fileName.size() <= 140
+        && data.fileName.lower().matches('^.*\\.(mp3|m4a)$')
+        && !data.fileName.lower().matches('^.*\\.wav$')
+        && data.mimeType is string
+        && data.mimeType in ['audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/aac']
+        && data.fileSizeBytes is int
+        && data.fileSizeBytes >= 0
+        && data.fileSizeBytes <= 104857600
+        && data.durationSeconds is number
+        && data.durationSeconds >= 0
+        && data.visibility is string
+        && data.visibility in ['channel_only', 'public']
+        && data.storageMode is string
+        && data.storageMode in ['firestore_chunks', 'local_indexeddb', 'synth_preset']
+        && data.chunkCount is int
+        && data.chunkCount >= 0
+        && data.chunkCount <= 20
+        && (!('synthPresetId' in data) || (data.synthPresetId is string && data.synthPresetId.size() <= 40))
+        && (!('coverImageURL' in data) || (data.coverImageURL is string && data.coverImageURL.size() <= 150000))
+        && data.playCount is int
+        && data.playCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlaylistItem(data, channelId, itemId) {
+      return data.keys().hasAll([
+          'id', 'channelId', 'ownerId', 'channelIsPublic', 'trackId', 'kind', 'orderIndex', 'addedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'channelId', 'ownerId', 'channelIsPublic', 'trackId', 'kind', 'orderIndex', 'isActive', 'addedAt'
+        ])
+        && data.id is string
+        && data.id == itemId
+        && data.channelId is string
+        && data.channelId == channelId
+        && isValidId(data.ownerId)
+        && data.channelIsPublic is bool
+        && isValidId(data.trackId)
+        && data.kind is string
+        && data.kind in ['song', 'talk']
+        && data.orderIndex is int
+        && data.orderIndex >= 0
+        && (!('isActive' in data) || data.isActive is bool)
+        && data.addedAt is timestamp;
+    }
+
+    function isValidChunk(data, trackId) {
+      return data.keys().hasAll(['trackId', 'ownerId', 'isReadablePublic', 'index', 'dataBase64'])
+        && data.keys().hasOnly(['trackId', 'ownerId', 'isReadablePublic', 'index', 'dataBase64'])
+        && data.trackId is string
+        && data.trackId == trackId
+        && isValidId(data.ownerId)
+        && data.isReadablePublic is bool
+        && data.index is int
+        && data.index >= 0
+        && data.index < 20
+        && data.dataBase64 is string
+        && data.dataBase64.size() >= 1
+        && data.dataBase64.size() <= 600000;
+    }
+
+    function isValidListener(data, channelId, listenerId) {
+      return data.keys().hasAll([
+          'listenerId', 'channelId', 'ownerId', 'channelIsPublic', 'displayName', 'lastSeenAt'
+        ])
+        && data.keys().hasOnly([
+          'listenerId', 'channelId', 'ownerId', 'channelIsPublic', 'displayName', 'lastSeenAt'
+        ])
+        && data.listenerId is string
+        && data.listenerId == listenerId
+        && data.channelId is string
+        && data.channelId == channelId
+        && isValidId(data.ownerId)
+        && data.channelIsPublic is bool
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.lastSeenAt is timestamp;
+    }
+
+    // Connection check doc
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Unique Username Reservations
+    match /usernames/{usernameLower} {
+      allow get: if isValidId(usernameLower);
+      allow create: if isSignedIn()
+        && isValidId(usernameLower)
+        && (usernameLower != 'dompinator' || (isVerified() && request.auth.token.email == 'codompic@gmail.com'))
+        && incoming().keys().hasAll(['uid', 'username'])
+        && incoming().keys().hasOnly(['uid', 'username'])
+        && incoming().uid == request.auth.uid
+        && incoming().username is string
+        && incoming().username.size() >= 2
+        && incoming().username.size() <= 32
+        && incoming().username.lower() == usernameLower;
+      allow update: if isSignedIn()
+        && isValidId(usernameLower)
+        && (usernameLower != 'dompinator' || (isVerified() && request.auth.token.email == 'codompic@gmail.com'))
+        && existing().uid == request.auth.uid
+        && incoming().keys().hasAll(['uid', 'username'])
+        && incoming().keys().hasOnly(['uid', 'username'])
+        && incoming().uid == request.auth.uid
+        && incoming().username is string
+        && incoming().username.size() >= 2
+        && incoming().username.size() <= 32
+        && incoming().username.lower() == usernameLower;
+      allow delete: if isSignedIn() && resource != null && existing().uid == request.auth.uid;
+    }
+
+    // Unique FM Frequency Reservations (1 frequency per radio channel)
+    match /frequencies/{freqKey} {
+      allow get: if isValidId(freqKey);
+      allow create: if isSignedIn()
+        && isValidId(freqKey)
+        && incoming().keys().hasAll(['channelId', 'ownerId', 'frequency'])
+        && incoming().keys().hasOnly(['channelId', 'ownerId', 'frequency'])
+        && isValidId(incoming().channelId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().frequency is string
+        && incoming().frequency.size() >= 2
+        && incoming().frequency.size() <= 16;
+      allow update: if isSignedIn()
+        && isValidId(freqKey)
+        && (existing().ownerId == request.auth.uid || isDompinator())
+        && incoming().keys().hasAll(['channelId', 'ownerId', 'frequency'])
+        && incoming().keys().hasOnly(['channelId', 'ownerId', 'frequency'])
+        && incoming().channelId == existing().channelId
+        && incoming().ownerId == existing().ownerId
+        && incoming().frequency is string
+        && incoming().frequency.size() >= 2
+        && incoming().frequency.size() <= 16;
+      allow delete: if isSignedIn() && resource != null && (existing().ownerId == request.auth.uid || isDompinator());
+    }
+
+    // Public Creator Profiles (zero PII stored; Discover -> Users + Promote PRO)
+    match /users/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if resource.data.uid is string;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().channelCount == 0
+        && incoming().totalPlays == 0
+        && incoming().totalStreams == 0
+        && incoming().planTier == 'standard'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'photoURL', 'updatedAt'])
+            && (
+              incoming().username == existing().username
+              || (existsAfter(/databases/$(database)/documents/usernames/$(incoming().username.lower()))
+                  && getAfter(/databases/$(database)/documents/usernames/$(incoming().username.lower())).data.uid == userId
+                  && getAfter(/databases/$(database)/documents/usernames/$(incoming().username.lower())).data.username == incoming().username)
+            ))
+          || (isOwner(userId) && !('username' in existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'totalPlays', 'totalStreams', 'updatedAt']))
+          || ((isOwner(userId) || isDompinator())
+              && incoming().diff(existing()).affectedKeys().hasOnly(['channelCount', 'updatedAt'])
+              && (
+                (incoming().channelCount == existing().channelCount + 1 && incoming().channelCount <= (existing().planTier == 'pro' ? 3 : 1))
+                || (incoming().channelCount == existing().channelCount - 1 && incoming().channelCount >= 0)
+              ))
+          || (isDompinator() && incoming().diff(existing()).affectedKeys().hasOnly(['planTier', 'updatedAt']))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
+              && incoming().totalPlays == existing().totalPlays + 1)
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['totalStreams', 'updatedAt'])
+              && incoming().totalStreams == existing().totalStreams + 1)
+        );
+      allow delete: if isDompinator() && isValidId(userId);
+    }
+
+    // Radio Channels
+    match /channels/{channelId} {
+      allow get: if isValidId(channelId)
+        && (existing().isPublic == true || (isSignedIn() && existing().ownerId == request.auth.uid) || isDompinator());
+      allow list: if resource.data.isPublic == true
+        || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+        || isDompinator();
+      allow create: if isSignedIn()
+        && isValidId(channelId)
+        && isValidChannel(incoming(), channelId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.channelCount == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.channelCount + 1
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.channelCount <= (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.planTier == 'pro' ? 3 : 1);
+      allow update: if isSignedIn()
+        && isValidId(channelId)
+        && isValidChannel(incoming(), channelId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          ((isOwner(existing().ownerId) || isDompinator())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'tagline', 'genre', 'frequency', 'coverType', 'coverImageURL', 'isPublic',
+              'layoutPattern', 'adsActive', 'adBreakSeconds', 'songCount', 'talkCount', 'updatedAt'
+            ]))
+          || (existing().isPublic == true
+              && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'activeListeners', 'updatedAt'])
+              && incoming().totalPlays >= existing().totalPlays
+              && incoming().totalPlays <= existing().totalPlays + 1
+              && incoming().activeListeners >= 0)
+        );
+      allow delete: if isSignedIn()
+        && isValidId(channelId)
+        && (isOwner(existing().ownerId) || isDompinator())
+        && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount == get(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount - 1;
+
+      // Channel Playlist Items
+      match /playlistItems/{itemId} {
+        allow get: if isValidId(channelId) && isValidId(itemId) && (
+          get(/databases/$(database)/documents/channels/$(channelId)).data.isPublic == true
+          || (isSignedIn() && get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid)
+          || isDompinator()
+        );
+        allow list: if resource.data.channelIsPublic == true
+          || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+          || isDompinator();
+        allow create: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(itemId)
+          && isValidPlaylistItem(incoming(), channelId, itemId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().addedAt == request.time
+          && exists(/databases/$(database)/documents/channels/$(channelId))
+          && get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid
+          && existsAfter(/databases/$(database)/documents/tracks/$(incoming().trackId))
+          && (
+            getAfter(/databases/$(database)/documents/tracks/$(incoming().trackId)).data.visibility == 'public'
+            || getAfter(/databases/$(database)/documents/tracks/$(incoming().trackId)).data.ownerId == request.auth.uid
+          );
+        allow update: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(itemId)
+          && isValidPlaylistItem(incoming(), channelId, itemId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().trackId == existing().trackId
+          && incoming().addedAt == existing().addedAt
+          && (isOwner(existing().ownerId) || isDompinator())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['orderIndex', 'channelIsPublic', 'isActive']);
+        allow delete: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(itemId)
+          && (isOwner(existing().ownerId) || isDompinator());
+      }
+
+      // Channel Active Listeners
+      match /listeners/{listenerId} {
+        allow get: if isValidId(channelId) && isValidId(listenerId) && (
+          get(/databases/$(database)/documents/channels/$(channelId)).data.isPublic == true
+          || isOwner(listenerId)
+          || isDompinator()
+        );
+        allow list: if resource.data.channelIsPublic == true
+          || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+          || isDompinator();
+        allow create: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(listenerId)
+          && isOwner(listenerId)
+          && isValidListener(incoming(), channelId, listenerId)
+          && incoming().lastSeenAt == request.time
+          && exists(/databases/$(database)/documents/channels/$(channelId));
+        allow update: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(listenerId)
+          && isOwner(listenerId)
+          && isValidListener(incoming(), channelId, listenerId)
+          && incoming().lastSeenAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'lastSeenAt', 'channelIsPublic']);
+        allow delete: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(listenerId)
+          && (isOwner(listenerId) || isDompinator());
+      }
+    }
+
+    // Uploaded Audio Tracks (.mp3 / .m4a only, strictly no .wav)
+    match /tracks/{trackId} {
+      allow get: if isValidId(trackId) && (
+        existing().visibility == 'public'
+        || existing().channelIsPublic == true
+        || (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isDompinator()
+      );
+      allow list: if resource.data.visibility == 'public'
+        || resource.data.channelIsPublic == true
+        || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+        || isDompinator();
+      allow create: if isSignedIn()
+        && isValidId(trackId)
+        && isValidTrack(incoming(), trackId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().channelId == 'profile' && incoming().kind == 'song')
+          || (exists(/databases/$(database)/documents/channels/$(incoming().channelId))
+              && get(/databases/$(database)/documents/channels/$(incoming().channelId)).data.ownerId == request.auth.uid)
+        );
+      allow update: if isSignedIn()
+        && isValidId(trackId)
+        && isValidTrack(incoming(), trackId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().channelId == existing().channelId
+        && incoming().fileName == existing().fileName
+        && incoming().mimeType == existing().mimeType
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          ((isOwner(existing().ownerId) || isDompinator())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artistOrHost', 'visibility', 'channelIsPublic', 'coverImageURL', 'updatedAt']))
+          || ((existing().visibility == 'public' || existing().channelIsPublic == true)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
+              && incoming().playCount == existing().playCount + 1)
+        );
+      allow delete: if isSignedIn()
+        && isValidId(trackId)
+        && (isOwner(existing().ownerId) || isDompinator());
+
+      // Chunked audio payload for cross-device playback
+      match /chunks/{chunkId} {
+        allow get: if isValidId(trackId) && isValidId(chunkId) && (
+          get(/databases/$(database)/documents/tracks/$(trackId)).data.visibility == 'public'
+          || get(/databases/$(database)/documents/tracks/$(trackId)).data.channelIsPublic == true
+          || (isSignedIn() && get(/databases/$(database)/documents/tracks/$(trackId)).data.ownerId == request.auth.uid)
+          || isDompinator()
+        );
+        allow list: if resource.data.isReadablePublic == true
+          || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+          || isDompinator();
+        allow create: if isSignedIn()
+          && isValidId(trackId)
+          && isValidId(chunkId)
+          && isValidChunk(incoming(), trackId)
+          && incoming().ownerId == request.auth.uid
+          && exists(/databases/$(database)/documents/tracks/$(trackId))
+          && get(/databases/$(database)/documents/tracks/$(trackId)).data.ownerId == request.auth.uid;
+        allow update: if isSignedIn()
+          && isValidId(trackId)
+          && isValidId(chunkId)
+          && isValidChunk(incoming(), trackId)
+          && (isOwner(existing().ownerId) || isDompinator())
+          && incoming().ownerId == existing().ownerId
+          && incoming().trackId == existing().trackId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isReadablePublic']);
+        allow delete: if isSignedIn()
+          && isValidId(trackId)
+          && isValidId(chunkId)
+          && (isOwner(existing().ownerId) || isDompinator());
+      }
+    }
+  }
+}
