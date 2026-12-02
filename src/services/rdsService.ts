@@ -71,6 +71,33 @@ function tsToMs(val: unknown): number {
   return Date.now();
 }
 
+// Firestore writes wait for the server and never reject while the connection is
+// stalled, which left upload/delete buttons stuck on "...". Cap every step so the
+// user gets a real error instead.
+function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `${label} timed out after ${Math.round(ms / 1000)}s. Check your connection (or Firestore quota/rules) and try again.`
+          )
+        ),
+      ms
+    );
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
 function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now()}_${rand}`;
@@ -822,7 +849,7 @@ async function commitDeletesChunked(refs: DocumentReference[]): Promise<void> {
     for (const r of slice) {
       batch.delete(r);
     }
-    await batch.commit();
+    await withTimeout(batch.commit(), 30000, 'Deleting');
   }
 }
 
@@ -889,8 +916,21 @@ export async function deleteAudioTrack(track: AudioTrack): Promise<void> {
   const path = `tracks/${track.id}`;
   try {
     const delRefs: DocumentReference[] = [];
-    const chunksSnap = await getDocs(collection(db, 'tracks', track.id, 'chunks'));
-    for (const c of chunksSnap.docs) delRefs.push(c.ref);
+    // Chunk ids are deterministic (chunk_0..chunk_N-1), so build the refs directly.
+    // Listing them with getDocs downloaded the entire audio file (up to ~65 MB of
+    // base64) just to delete it, which is what made deleting hang.
+    if (track.chunkCount && track.chunkCount > 0) {
+      for (let i = 0; i < track.chunkCount; i++) {
+        delRefs.push(doc(db, 'tracks', track.id, 'chunks', `chunk_${i}`));
+      }
+    } else {
+      const chunksSnap = await withTimeout(
+        getDocs(collection(db, 'tracks', track.id, 'chunks')),
+        30000,
+        'Loading song data'
+      );
+      for (const c of chunksSnap.docs) delRefs.push(c.ref);
+    }
 
     // Clean up playlist references inside the track's own channel & owner's channels
     const candidateChannelIds = new Set<string>();
@@ -958,7 +998,7 @@ async function writeTrackChunksBatched(
         dataBase64: chunks[idx],
       });
     }
-    await batch.commit();
+    await withTimeout(batch.commit(), 60000, 'Uploading audio data');
   }
 }
 
@@ -997,7 +1037,7 @@ export async function uploadAudioTrackToChannel(
   await saveAudioBlobLocally(trackId, file);
 
   try {
-    await setDoc(doc(db, 'tracks', trackId), {
+    await withTimeout(setDoc(doc(db, 'tracks', trackId), {
       id: trackId,
       ownerId: user.uid,
       ownerName: profile.username.slice(0, 80),
@@ -1018,7 +1058,7 @@ export async function uploadAudioTrackToChannel(
       playCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    }), 20000, 'Saving audio');
 
     const isReadablePublic = effectiveVisibility === 'public' || channel.isPublic;
     await writeTrackChunksBatched(trackId, user.uid, isReadablePublic, chunks);
@@ -1043,7 +1083,7 @@ export async function uploadAudioTrackToChannel(
       updatedAt: serverTimestamp(),
     });
 
-    await batch.commit();
+    await withTimeout(batch.commit(), 30000, 'Adding to station');
 
     return {
       id: trackId,
@@ -1522,7 +1562,7 @@ export async function uploadSongToProfile(
   await saveAudioBlobLocally(trackId, file);
 
   try {
-    await setDoc(doc(db, 'tracks', trackId), {
+    await withTimeout(setDoc(doc(db, 'tracks', trackId), {
       id: trackId,
       ownerId: user.uid,
       ownerName: profile.username.slice(0, 80),
@@ -1543,7 +1583,7 @@ export async function uploadSongToProfile(
       playCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    });
+    }), 20000, 'Saving song');
 
     const isReadablePublic = visibility === 'public';
     await writeTrackChunksBatched(trackId, user.uid, isReadablePublic, chunks);
@@ -1571,8 +1611,24 @@ export async function uploadSongToProfile(
       updatedAtMs: Date.now(),
     };
   } catch (error) {
+    // Best effort: don't leave a half-uploaded song (doc without all its chunks) behind.
+    void cleanupFailedUpload(trackId, chunkCount);
     handleFirestoreError(error, OperationType.CREATE, path);
   }
+}
+
+async function cleanupFailedUpload(trackId: string, chunkCount: number): Promise<void> {
+  try {
+    const refs: DocumentReference[] = [];
+    for (let i = 0; i < chunkCount; i++) {
+      refs.push(doc(db, 'tracks', trackId, 'chunks', `chunk_${i}`));
+    }
+    refs.push(doc(db, 'tracks', trackId));
+    await commitDeletesChunked(refs);
+  } catch {
+    // Ignore cleanup errors
+  }
+  await deleteLocalAudioBlob(trackId);
 }
 
 // ---------- User-Created Audio ADS (.mp3/.m4a max 30s, or .wav < 20s; cap 1 Standard / 3 PRO) ----------
