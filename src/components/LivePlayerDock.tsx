@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   FastForward,
   Pause,
   Play,
@@ -8,6 +9,11 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import {
+  isSilentUnlockUri,
+  registerSharedAudioElement,
+  unlockAudioOnGesture,
+} from '../lib/audioUnlock';
 import { formatDuration } from '../lib/cooldowns';
 import { synthPlayer } from '../lib/synthEngine';
 import type { AudioTrack, RadioChannel, UniversalSyncState } from '../types/rds';
@@ -22,6 +28,7 @@ export interface ActivePlayback {
   synthPresetId: string | null;
   revokeOnCleanup: boolean;
   isLoading: boolean;
+  playbackError?: string | null;
 }
 
 interface LivePlayerDockProps {
@@ -56,6 +63,25 @@ export function LivePlayerDock({
   const [muted, setMuted] = useState(false);
   const [trackPos, setTrackPos] = useState(0);
   const [trackDur, setTrackDur] = useState(0);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
+
+  const attemptAudioPlay = (audio: HTMLAudioElement) => {
+    void audio
+      .play()
+      .then(() => {
+        setAutoplayBlocked(false);
+        setAudioError(null);
+      })
+      .catch((err: unknown) => {
+        const name = err instanceof Error ? err.name : '';
+        if (name === 'NotAllowedError') {
+          setAutoplayBlocked(true);
+        } else if (name !== 'AbortError') {
+          setAudioError('Could not play stream. Click Play to retry.');
+        }
+      });
+  };
 
   // Sync volume across native <audio> and Web Audio synth engine
   useEffect(() => {
@@ -77,9 +103,17 @@ export function LivePlayerDock({
   }, [playback?.audioUrl, playback?.revokeOnCleanup]);
 
   // Handle switching audio source (URL vs procedural synth)
+  const slotKey = playback?.syncState?.currentSlot
+    ? `${playback.syncState.currentSlot.slotIndex}_${playback.syncState.currentSlot.track.id}`
+    : '';
+
   useEffect(() => {
     const audio = audioRef.current;
     if (!playback) {
+      setAutoplayBlocked(false);
+      setAudioError(null);
+      setTrackPos(0);
+      setTrackDur(0);
       if (audio) {
         audio.pause();
         audio.removeAttribute('src');
@@ -96,29 +130,45 @@ export function LivePlayerDock({
 
     if (playback.audioUrl && audio) {
       synthPlayer.stop();
-      if (audio.src !== playback.audioUrl) {
+      setAudioError(null);
+
+      const sourceChanged = audio.getAttribute('src') !== playback.audioUrl;
+      if (sourceChanged) {
         audio.src = playback.audioUrl;
+        audio.load();
       }
+
       const seekAndPlay = () => {
         const liveOffset = latestOffsetRef.current;
-        if (liveOffset > 0 && Number.isFinite(audio.duration) && liveOffset < audio.duration - 0.5) {
+        if (
+          playback.mode === 'channel' &&
+          liveOffset > 0 &&
+          Number.isFinite(audio.duration) &&
+          liveOffset < audio.duration - 0.5
+        ) {
+          audio.currentTime = liveOffset;
+        } else if (playback.mode === 'channel' && audio.ended) {
           audio.currentTime = liveOffset;
         }
         if (isPlaying) {
-          void audio.play().catch(() => {
-            // Browser autoplay policy may wait for user click
-          });
+          attemptAudioPlay(audio);
         } else {
           audio.pause();
         }
       };
 
-      if (audio.readyState >= 1) {
+      if (!sourceChanged && audio.readyState >= 1) {
         seekAndPlay();
-      } else {
-        audio.onloadedmetadata = seekAndPlay;
+        return;
       }
+
+      audio.addEventListener('loadedmetadata', seekAndPlay, { once: true });
+      return () => {
+        audio.removeEventListener('loadedmetadata', seekAndPlay);
+      };
     } else if (playback.synthPresetId) {
+      setAutoplayBlocked(false);
+      setAudioError(null);
       if (audio) {
         audio.pause();
         audio.removeAttribute('src');
@@ -129,7 +179,7 @@ export function LivePlayerDock({
         synthPlayer.stop();
       }
     }
-  }, [playback?.audioUrl, playback?.synthPresetId, playback?.isLoading, playback?.mode, playback?.syncState?.currentSlot?.track.id]);
+  }, [playback?.audioUrl, playback?.synthPresetId, playback?.isLoading, playback?.mode, slotKey]);
 
   // Play / Pause toggle reaction (resumes at exact live universal sync position)
   useEffect(() => {
@@ -145,9 +195,12 @@ export function LivePlayerDock({
         ) {
           audio.currentTime = liveOffset;
         }
-        void audio.play().catch(() => {});
+        if (audio.readyState >= 1) {
+          attemptAudioPlay(audio);
+        }
       } else {
         audio.pause();
+        setAutoplayBlocked(false);
       }
     } else if (playback.synthPresetId) {
       if (isPlaying) {
@@ -172,15 +225,20 @@ export function LivePlayerDock({
       if (
         Number.isFinite(audio.duration) &&
         expected < audio.duration - 3 &&
-        audio.currentTime < audio.duration - 3 &&
-        Math.abs(audio.currentTime - expected) > 4.0
+        ((audio.currentTime < audio.duration - 3 &&
+          Math.abs(audio.currentTime - expected) > 4.0) ||
+          (audio.ended && expected < audio.duration - 1))
       ) {
         audio.currentTime = expected;
+        if (audio.paused && !autoplayBlocked) {
+          attemptAudioPlay(audio);
+        }
       }
     }
-  }, [playback?.syncState?.offsetSeconds, isPlaying]);
+  }, [playback?.syncState?.offsetSeconds, isPlaying, autoplayBlocked]);
 
   // Real-time spectrum visualizer bar drawing
+  const activelyHearing = isPlaying && !autoplayBlocked && !playback?.isLoading;
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -192,14 +250,14 @@ export function LivePlayerDock({
 
     const draw = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const hasSynth = isPlaying && synthPlayer.getFrequencyData(bins);
+      const hasSynth = activelyHearing && synthPlayer.getFrequencyData(bins);
       const barCount = 16;
       const gap = 3;
       const barWidth = (canvas.width - gap * (barCount - 1)) / barCount;
 
       for (let i = 0; i < barCount; i++) {
         let level = 0.14;
-        if (isPlaying) {
+        if (activelyHearing) {
           if (hasSynth) {
             level = Math.max(0.16, bins[i % bins.length] / 255);
           } else {
@@ -208,7 +266,7 @@ export function LivePlayerDock({
           }
         }
         const h = Math.max(4, level * canvas.height);
-        ctx.fillStyle = isPlaying ? '#10B981' : '#1F352C';
+        ctx.fillStyle = activelyHearing ? '#10B981' : '#1F352C';
         ctx.fillRect(i * (barWidth + gap), canvas.height - h, barWidth, h);
       }
 
@@ -217,16 +275,59 @@ export function LivePlayerDock({
 
     draw();
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying]);
+  }, [activelyHearing]);
+
+  const isChannelMode = Boolean(playback && playback.mode === 'channel' && playback.channel);
+  const activeTrack = playback
+    ? isChannelMode
+      ? playback.syncState?.currentSlot?.track
+      : playback.track
+    : undefined;
+
+  // Always mount the shared <audio> element so Chrome gesture unlock works synchronously on first click
+  const sharedAudioElement = (
+    <audio
+      ref={(el) => {
+        audioRef.current = el;
+        registerSharedAudioElement(el);
+      }}
+      preload="auto"
+      playsInline
+      onLoadedMetadata={(e) => {
+        if (isSilentUnlockUri(e.currentTarget.getAttribute('src'))) return;
+        const realDur = e.currentTarget.duration;
+        setTrackDur(Number.isFinite(realDur) ? realDur : 0);
+        if (
+          activeTrack &&
+          onActualDurationDetected &&
+          Number.isFinite(realDur) &&
+          realDur > 0 &&
+          Math.ceil(realDur) > Math.ceil(activeTrack.durationSeconds || 0)
+        ) {
+          onActualDurationDetected(activeTrack, Math.ceil(realDur));
+        }
+      }}
+      onTimeUpdate={(e) => {
+        if (isSilentUnlockUri(e.currentTarget.getAttribute('src'))) return;
+        setTrackPos(e.currentTarget.currentTime);
+        setTrackDur(e.currentTarget.duration || 0);
+      }}
+      onError={(e) => {
+        if (isSilentUnlockUri(e.currentTarget.getAttribute('src'))) return;
+        if (playback?.audioUrl) {
+          setAudioError('Audio decoder error for this track.');
+        }
+      }}
+      onEnded={(e) => {
+        if (isSilentUnlockUri(e.currentTarget.getAttribute('src'))) return;
+        onTrackEnded?.();
+      }}
+    />
+  );
 
   if (!playback) {
-    return null;
+    return sharedAudioElement;
   }
-
-  const isChannelMode = playback.mode === 'channel' && playback.channel;
-  const activeTrack = isChannelMode
-    ? playback.syncState?.currentSlot?.track
-    : playback.track;
 
   const displayOffset = isChannelMode
     ? playback.syncState?.offsetSeconds ?? 0
@@ -238,34 +339,32 @@ export function LivePlayerDock({
   const progressPct =
     displayDuration > 0 ? Math.min(100, (displayOffset / displayDuration) * 100) : 0;
 
+  const visibleError = playback.playbackError || audioError;
+
+  const handlePrimaryPlayClick = () => {
+    unlockAudioOnGesture();
+    if (autoplayBlocked && audioRef.current && playback.audioUrl) {
+      const liveOffset = latestOffsetRef.current;
+      if (
+        playback.mode === 'channel' &&
+        Number.isFinite(audioRef.current.duration) &&
+        liveOffset < audioRef.current.duration - 0.5
+      ) {
+        audioRef.current.currentTime = liveOffset;
+      }
+      attemptAudioPlay(audioRef.current);
+      if (!isPlaying) onTogglePlayPause();
+      return;
+    }
+    onTogglePlayPause();
+  };
+
   return (
     <aside
       aria-label="RDS Live Broadcast Player"
       className="fixed bottom-0 inset-x-0 z-50 border-t border-emerald-500/25 bg-[#070C0A]/96 backdrop-blur-lg"
     >
-      <audio
-        ref={audioRef}
-        onLoadedMetadata={(e) => {
-          const realDur = e.currentTarget.duration;
-          setTrackDur(Number.isFinite(realDur) ? realDur : 0);
-          if (
-            activeTrack &&
-            onActualDurationDetected &&
-            Number.isFinite(realDur) &&
-            realDur > 0 &&
-            Math.ceil(realDur) > Math.ceil(activeTrack.durationSeconds || 0)
-          ) {
-            onActualDurationDetected(activeTrack, Math.ceil(realDur));
-          }
-        }}
-        onTimeUpdate={(e) => {
-          setTrackPos(e.currentTarget.currentTime);
-          setTrackDur(e.currentTarget.duration || 0);
-        }}
-        onEnded={() => {
-          onTrackEnded?.();
-        }}
-      />
+      {sharedAudioElement}
 
       {/* Slim top sync progress bar */}
       <div className="h-1 w-full bg-emerald-950/80">
@@ -301,7 +400,7 @@ export function LivePlayerDock({
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100 truncate">
               {playback.isLoading ? (
-                <span className="truncate">Tuning broadcast stream...</span>
+                <span className="truncate">Loading synced broadcast audio...</span>
               ) : activeTrack && onOpenTrackMenu ? (
                 <button
                   type="button"
@@ -333,7 +432,12 @@ export function LivePlayerDock({
               )}
             </div>
             <div className="flex items-center gap-2 text-xs text-slate-400 truncate">
-              {isChannelMode && playback.channel ? (
+              {visibleError ? (
+                <span className="inline-flex items-center gap-1 text-amber-300 truncate">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{visibleError}</span>
+                </span>
+              ) : isChannelMode && playback.channel ? (
                 <>
                   {onOpenChannelMenu ? (
                     <button
@@ -352,7 +456,11 @@ export function LivePlayerDock({
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">{playback.channel.frequency}</span>
                   <span aria-hidden="true" className="hidden sm:inline">·</span>
-                  <span className="hidden sm:inline">24/7 Universal Sync</span>
+                  <span className="hidden sm:inline">
+                    {playback.syncState?.isEmpty
+                      ? 'Waiting for active songs or talk parts'
+                      : '24/7 Universal Sync'}
+                  </span>
                 </>
               ) : (
                 <>
@@ -365,8 +473,18 @@ export function LivePlayerDock({
           </div>
         </div>
 
-        {/* Center: Play/Pause, Stop, Live Spectrum & Time */}
-        <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+        {/* Center: Play/Pause, Tap-to-Start if Chrome blocked autoplay, Stop, Live Spectrum & Time */}
+        <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
+          {autoplayBlocked && (
+            <button
+              type="button"
+              onClick={handlePrimaryPlayClick}
+              className="px-3 py-1.5 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs whitespace-nowrap hover:brightness-110 transition cursor-pointer"
+            >
+              Tap to Start Audio
+            </button>
+          )}
+
           <canvas
             ref={canvasRef}
             width={108}
@@ -381,11 +499,15 @@ export function LivePlayerDock({
 
           <button
             type="button"
-            onClick={onTogglePlayPause}
-            aria-label={isPlaying ? 'Pause' : 'Play'}
+            onClick={handlePrimaryPlayClick}
+            aria-label={isPlaying && !autoplayBlocked ? 'Pause' : 'Play'}
             className="w-10 h-10 rounded-lg rds-emerald-material text-slate-950 flex items-center justify-center hover:brightness-110 transition cursor-pointer"
           >
-            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
+            {isPlaying && !autoplayBlocked ? (
+              <Pause className="w-4 h-4" />
+            ) : (
+              <Play className="w-4 h-4 ml-0.5" />
+            )}
           </button>
 
           <button

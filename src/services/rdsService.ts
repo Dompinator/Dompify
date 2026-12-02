@@ -15,7 +15,6 @@ import {
   getDocs,
   increment,
   onSnapshot,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -486,66 +485,98 @@ export function subscribePublicSongs(onData: (tracks: AudioTrack[]) => void): Un
 
 export function subscribeChannelTracksAndPlaylist(
   channelId: string,
+  isOwnerOrAdmin: boolean,
   onData: (items: PlaylistItem[], tracksById: Record<string, AudioTrack>) => void
 ): Unsubscribe {
   const playlistPath = `channels/${channelId}/playlistItems`;
   const tracksPath = 'tracks';
 
+  let cancelled = false;
   let latestItems: PlaylistItem[] = [];
-  let tracksMap: Record<string, AudioTrack> = {};
+  const tracksMap: Record<string, AudioTrack> = {};
 
   const emit = () => {
+    if (cancelled) return;
     onData([...latestItems], { ...tracksMap });
   };
 
+  // Non-owners & guests MUST filter by channelIsPublic == true to satisfy Firestore list rules
+  const itemsQuery = isOwnerOrAdmin
+    ? query(collection(db, 'channels', channelId, 'playlistItems'))
+    : query(
+        collection(db, 'channels', channelId, 'playlistItems'),
+        where('channelIsPublic', '==', true)
+      );
+
   const unsubItems = onSnapshot(
-    query(collection(db, 'channels', channelId, 'playlistItems'), orderBy('orderIndex', 'asc')),
+    itemsQuery,
     async (snap) => {
-      latestItems = snap.docs.map((d) => {
-        const raw = d.data();
-        return {
-          id: d.id,
-          channelId: String(raw.channelId),
-          ownerId: String(raw.ownerId),
-          channelIsPublic: Boolean(raw.channelIsPublic),
-          trackId: String(raw.trackId),
-          kind: (raw.kind as TrackKind) || 'song',
-          orderIndex: Number(raw.orderIndex || 0),
-          isActive: raw.isActive !== false,
-          addedAtMs: tsToMs(raw.addedAt),
-        };
-      });
+      if (cancelled) return;
+      latestItems = snap.docs
+        .map((d) => {
+          const raw = d.data();
+          return {
+            id: d.id,
+            channelId: String(raw.channelId),
+            ownerId: String(raw.ownerId),
+            channelIsPublic: Boolean(raw.channelIsPublic),
+            trackId: String(raw.trackId),
+            kind: (raw.kind as TrackKind) || 'song',
+            orderIndex: Number(raw.orderIndex || 0),
+            isActive: raw.isActive !== false,
+            addedAtMs: tsToMs(raw.addedAt),
+          };
+        })
+        .sort((a, b) => a.orderIndex - b.orderIndex);
 
       const missingIds = Array.from(
         new Set(latestItems.map((it) => it.trackId).filter((tid) => !tracksMap[tid]))
       );
-      for (const tid of missingIds) {
-        try {
-          const tSnap = await getDoc(doc(db, 'tracks', tid));
-          if (tSnap.exists()) {
-            tracksMap[tid] = mapTrackDoc(tSnap.id, tSnap.data());
-          }
-        } catch {
-          // Track deleted or unavailable
-        }
+      if (missingIds.length > 0) {
+        await Promise.all(
+          missingIds.map(async (tid) => {
+            try {
+              const tSnap = await getDoc(doc(db, 'tracks', tid));
+              if (tSnap.exists()) {
+                tracksMap[tid] = mapTrackDoc(tSnap.id, tSnap.data());
+              }
+            } catch {
+              // Track deleted or unavailable
+            }
+          })
+        );
       }
       emit();
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, playlistPath)
+    (error) => {
+      console.error(`Firestore subscription error on ${playlistPath}:`, error);
+    }
   );
 
+  const homeTracksQuery = isOwnerOrAdmin
+    ? query(collection(db, 'tracks'), where('channelId', '==', channelId))
+    : query(
+        collection(db, 'tracks'),
+        where('channelId', '==', channelId),
+        where('channelIsPublic', '==', true)
+      );
+
   const unsubHomeTracks = onSnapshot(
-    query(collection(db, 'tracks'), where('channelId', '==', channelId)),
+    homeTracksQuery,
     (snap) => {
+      if (cancelled) return;
       for (const d of snap.docs) {
         tracksMap[d.id] = mapTrackDoc(d.id, d.data());
       }
       emit();
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, tracksPath)
+    (error) => {
+      console.error(`Firestore subscription error on ${tracksPath} (${channelId}):`, error);
+    }
   );
 
   return () => {
+    cancelled = true;
     unsubItems();
     unsubHomeTracks();
   };
@@ -553,11 +584,16 @@ export function subscribeChannelTracksAndPlaylist(
 
 export function subscribeChannelListeners(
   channelId: string,
+  ownerId: string,
+  isDompinator: boolean,
   onData: (listeners: ChannelListener[]) => void
 ): Unsubscribe {
   const path = `channels/${channelId}/listeners`;
+  const q = isDompinator
+    ? collection(db, 'channels', channelId, 'listeners')
+    : query(collection(db, 'channels', channelId, 'listeners'), where('ownerId', '==', ownerId));
   return onSnapshot(
-    collection(db, 'channels', channelId, 'listeners'),
+    q,
     (snap) => {
       const now = Date.now();
       const list = snap.docs
@@ -694,12 +730,21 @@ export async function updateChannelSettings(
     });
 
     if (updates.isPublic !== channel.isPublic) {
-      const playlistSnap = await getDocs(collection(db, 'channels', channel.id, 'playlistItems'));
+      const playlistSnap = await getDocs(
+        query(
+          collection(db, 'channels', channel.id, 'playlistItems'),
+          where('ownerId', '==', channel.ownerId)
+        )
+      );
       for (const itemDoc of playlistSnap.docs) {
         batch.update(itemDoc.ref, { channelIsPublic: updates.isPublic });
       }
       const ownedTracksSnap = await getDocs(
-        query(collection(db, 'tracks'), where('channelId', '==', channel.id))
+        query(
+          collection(db, 'tracks'),
+          where('channelId', '==', channel.id),
+          where('ownerId', '==', channel.ownerId)
+        )
       );
       for (const trackDoc of ownedTracksSnap.docs) {
         batch.update(trackDoc.ref, {
@@ -1023,7 +1068,9 @@ export async function updateTrackDetails(
       track.storageMode === 'firestore_chunks' &&
       track.chunkCount > 0
     ) {
-      const chunksSnap = await getDocs(collection(db, 'tracks', track.id, 'chunks'));
+      const chunksSnap = await getDocs(
+        query(collection(db, 'tracks', track.id, 'chunks'), where('ownerId', '==', track.ownerId))
+      );
       const readable = effectiveVisibility === 'public' || track.channelIsPublic;
       for (const c of chunksSnap.docs) {
         batch.update(c.ref, { isReadablePublic: readable });
@@ -1050,7 +1097,9 @@ export async function toggleTrackVisibility(
     });
 
     if (track.storageMode === 'firestore_chunks' && track.chunkCount > 0) {
-      const chunksSnap = await getDocs(collection(db, 'tracks', track.id, 'chunks'));
+      const chunksSnap = await getDocs(
+        query(collection(db, 'tracks', track.id, 'chunks'), where('ownerId', '==', track.ownerId))
+      );
       const readable = newVisibility === 'public' || track.channelIsPublic;
       for (const c of chunksSnap.docs) {
         batch.update(c.ref, { isReadablePublic: readable });

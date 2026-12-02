@@ -5,9 +5,9 @@ export type TrackVisibility = 'channel_only' | 'public';
 export type StorageMode = 'firestore_chunks' | 'local_indexeddb' | 'synth_preset';
 export type CoverType = 'emerald_shield' | 'podcast_mic' | 'hex_grid';
 
-export const RADIO_GENRES = ['Electronic', 'Pop', 'Rock', 'Hardstyle', 'Dubstep'] as const;
+export const RADIO_GENRES = ['All', 'Electronic', 'Pop', 'Rock', 'Hardstyle', 'Dubstep'] as const;
 export type RadioGenre = (typeof RADIO_GENRES)[number];
-export const GENRE_FILTER_OPTIONS = ['All', ...RADIO_GENRES] as const;
+export const GENRE_FILTER_OPTIONS = RADIO_GENRES;
 
 export function normalizeRadioGenre(value: string | undefined | null): RadioGenre {
   const trimmed = (value || '').trim().toLowerCase();

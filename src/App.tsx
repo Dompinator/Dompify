@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth, testConnection } from './lib/firebase';
+import { unlockAudioOnGesture } from './lib/audioUnlock';
 import { STARTER_PODCASTS } from './lib/seedData';
 import { computeUniversalSyncState } from './lib/universalSync';
 import {
@@ -254,24 +255,37 @@ function RDSAppContent() {
   const publicChannels = firestorePublicChannels;
   const publicSongs = firestorePublicSongs;
 
-  const allFirestoreChannelIds = useMemo(() => {
-    const ids = new Set<string>();
-    firestorePublicChannels.forEach((c) => ids.add(c.id));
-    myChannels.forEach((c) => ids.add(c.id));
-    return Array.from(ids);
-  }, [firestorePublicChannels, myChannels]);
+  const channelSubTargets = useMemo(() => {
+    const map = new Map<string, boolean>();
+    firestorePublicChannels.forEach((c) => {
+      const isOwnerOrAdmin = viewerIsDompinator || Boolean(user && c.ownerId === user.uid);
+      map.set(c.id, isOwnerOrAdmin);
+    });
+    myChannels.forEach((c) => {
+      map.set(c.id, true);
+    });
+    return Array.from(map.entries()).map(([id, isOwnerOrAdmin]) => ({
+      id,
+      isOwnerOrAdmin,
+    }));
+  }, [firestorePublicChannels, myChannels, user?.uid, viewerIsDompinator]);
+
+  const channelSubTargetsKey = channelSubTargets
+    .map((t) => `${t.id}:${t.isOwnerOrAdmin ? '1' : '0'}`)
+    .sort()
+    .join(',');
 
   useEffect(() => {
-    const unsubs = allFirestoreChannelIds.map((chId) =>
-      subscribeChannelTracksAndPlaylist(chId, (items, newTracks) => {
-        setChannelPlaylists((prev) => ({ ...prev, [chId]: items }));
+    const unsubs = channelSubTargets.map(({ id, isOwnerOrAdmin }) =>
+      subscribeChannelTracksAndPlaylist(id, isOwnerOrAdmin, (items, newTracks) => {
+        setChannelPlaylists((prev) => ({ ...prev, [id]: items }));
         setTracksById((prev) => ({ ...prev, ...newTracks }));
       })
     );
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [allFirestoreChannelIds.join(',')]);
+  }, [channelSubTargetsKey]);
 
   useEffect(() => {
     if (!selectedDashboardChannelId) {
@@ -280,8 +294,13 @@ function RDSAppContent() {
     }
     const ch = myChannels.find((c) => c.id === selectedDashboardChannelId);
     if (!ch || ch.isStarterDemo) return;
-    return subscribeChannelListeners(ch.id, setDashboardListeners);
-  }, [selectedDashboardChannelId, myChannels]);
+    return subscribeChannelListeners(
+      ch.id,
+      ch.ownerId,
+      viewerIsDompinator,
+      setDashboardListeners
+    );
+  }, [selectedDashboardChannelId, myChannels, viewerIsDompinator]);
 
   // Global 24/7 Wall-Clock Tick
   useEffect(() => {
@@ -351,7 +370,9 @@ function RDSAppContent() {
     if (nextTrack && nextTrack.id !== lastLoadedTrackIdRef.current) {
       lastLoadedTrackIdRef.current = nextTrack.id;
       setPlayback((prev) =>
-        prev ? { ...prev, syncState: nextSync, isLoading: true } : null
+        prev
+          ? { ...prev, channel: ch, syncState: nextSync, isLoading: true, playbackError: null }
+          : null
       );
 
       if (isPlaying) {
@@ -370,12 +391,25 @@ function RDSAppContent() {
               synthPresetId: src.kind === 'synth' ? src.presetId : null,
               revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
               isLoading: false,
+              playbackError: null,
             };
           });
         })
         .catch((err) => {
-          showNotice(err instanceof Error ? err.message : 'Unable to load broadcast track audio.');
-          setPlayback((prev) => (prev ? { ...prev, isLoading: false } : null));
+          const errMsg =
+            err instanceof Error ? err.message : 'Unable to load broadcast track audio.';
+          showNotice(errMsg);
+          setPlayback((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  isLoading: false,
+                  audioUrl: null,
+                  synthPresetId: null,
+                  playbackError: errMsg,
+                }
+              : null
+          );
         });
     } else {
       setPlayback((prev) =>
@@ -384,7 +418,16 @@ function RDSAppContent() {
           : prev
       );
     }
-  }, [nowMs, playback?.mode, playback?.channel?.id, channelPlaylists, tracksById, isPlaying]);
+  }, [
+    nowMs,
+    playback?.mode,
+    playback?.channel?.id,
+    publicChannels,
+    myChannels,
+    channelPlaylists,
+    tracksById,
+    isPlaying,
+  ]);
 
   const showNotice = (msg: string) => {
     setToastMsg(msg);
@@ -403,8 +446,10 @@ function RDSAppContent() {
   };
 
   const handleTuneIn = async (channel: RadioChannel) => {
+    unlockAudioOnGesture();
+
     if (activeChannelRef.current && activeChannelRef.current.id !== channel.id) {
-      await leaveChannelPresence(activeChannelRef.current, user);
+      void leaveChannelPresence(activeChannelRef.current, user);
     }
     activeChannelRef.current = channel;
     lastLoadedTrackIdRef.current = null;
@@ -438,6 +483,7 @@ function RDSAppContent() {
       synthPresetId: null,
       revokeOnCleanup: false,
       isLoading: Boolean(sync.currentSlot),
+      playbackError: null,
     });
     setIsPlaying(true);
 
@@ -450,32 +496,13 @@ function RDSAppContent() {
     }
 
     await joinChannelPresence(channel, user);
-
-    if (sync.currentSlot) {
-      lastLoadedTrackIdRef.current = sync.currentSlot.track.id;
-      void recordTrackStreamWithCooldown(sync.currentSlot.track);
-      try {
-        const src = await resolveTrackAudioSource(sync.currentSlot.track);
-        setPlayback((prev) => {
-          if (!prev || prev.mode !== 'channel' || prev.channel?.id !== channel.id) return prev;
-          return {
-            ...prev,
-            audioUrl: src.kind === 'url' ? src.url : null,
-            synthPresetId: src.kind === 'synth' ? src.presetId : null,
-            revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
-            isLoading: false,
-          };
-        });
-      } catch (err) {
-        showNotice(err instanceof Error ? err.message : 'Unable to load radio audio.');
-        setPlayback((prev) => (prev ? { ...prev, isLoading: false } : null));
-      }
-    }
   };
 
   const handlePlaySong = async (track: AudioTrack) => {
+    unlockAudioOnGesture();
+
     if (activeChannelRef.current) {
-      await leaveChannelPresence(activeChannelRef.current, user);
+      void leaveChannelPresence(activeChannelRef.current, user);
       activeChannelRef.current = null;
     }
     lastLoadedTrackIdRef.current = track.id;
@@ -487,6 +514,7 @@ function RDSAppContent() {
       synthPresetId: null,
       revokeOnCleanup: false,
       isLoading: true,
+      playbackError: null,
     });
     setIsPlaying(true);
 
@@ -506,6 +534,7 @@ function RDSAppContent() {
           synthPresetId: src.kind === 'synth' ? src.presetId : null,
           revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
           isLoading: false,
+          playbackError: null,
         };
       });
     } catch (err) {
@@ -539,10 +568,11 @@ function RDSAppContent() {
   };
 
   const handlePlayPodcast = async (podcast: Podcast) => {
+    unlockAudioOnGesture();
     setActivePodcastDetail(podcast);
 
     if (activeChannelRef.current) {
-      await leaveChannelPresence(activeChannelRef.current, user);
+      void leaveChannelPresence(activeChannelRef.current, user);
       activeChannelRef.current = null;
     }
     lastLoadedTrackIdRef.current = podcast.id;
