@@ -5,6 +5,27 @@ export const MAX_FIRESTORE_CHUNKS = 150;
 // Multiple of 4 so each chunk can be decoded cleanly without padding misalignment
 const CHUNK_CHAR_SIZE = 700_000;
 
+// IndexedDB requests can silently never settle (blocked upgrade, aborted
+// transaction, quota, private mode). The local copy is only a cache, so every
+// operation is capped and failures are swallowed instead of hanging uploads/deletes.
+const IDB_TIMEOUT_MS = 5000;
+
+function withIdbTimeout<T>(work: Promise<T>, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), IDB_TIMEOUT_MS);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      }
+    );
+  });
+}
+
 function openAudioDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -20,49 +41,68 @@ function openAudioDb(): Promise<IDBDatabase> {
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error('IndexedDB blocked'));
   });
 }
 
 export async function saveAudioBlobLocally(trackId: string, blob: Blob): Promise<void> {
-  try {
-    const db = await openAudioDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(blob, trackId);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // Graceful no-op in restricted browsing contexts
-  }
+  await withIdbTimeout(
+    (async () => {
+      const db = await openAudioDb();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          tx.objectStore(STORE_NAME).put(blob, trackId);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+        });
+      } finally {
+        db.close();
+      }
+    })(),
+    undefined
+  );
 }
 
 export async function getLocalAudioBlob(trackId: string): Promise<Blob | null> {
-  try {
-    const db = await openAudioDb();
-    return await new Promise<Blob | null>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(trackId);
-      req.onsuccess = () => resolve((req.result as Blob) ?? null);
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    return null;
-  }
+  return withIdbTimeout<Blob | null>(
+    (async () => {
+      const db = await openAudioDb();
+      try {
+        return await new Promise<Blob | null>((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).get(trackId);
+          req.onsuccess = () => resolve((req.result as Blob) ?? null);
+          req.onerror = () => reject(req.error);
+          tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+        });
+      } finally {
+        db.close();
+      }
+    })(),
+    null
+  );
 }
 
 export async function deleteLocalAudioBlob(trackId: string): Promise<void> {
-  try {
-    const db = await openAudioDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(trackId);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // Ignore cleanup errors
-  }
+  await withIdbTimeout(
+    (async () => {
+      const db = await openAudioDb();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          tx.objectStore(STORE_NAME).delete(trackId);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+        });
+      } finally {
+        db.close();
+      }
+    })(),
+    undefined
+  );
 }
 
 export function fileToBase64Chunks(file: File): Promise<string[]> {
