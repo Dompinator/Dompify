@@ -176,7 +176,7 @@ service cloud.firestore {
         && data.storageMode in ['firestore_chunks', 'local_indexeddb', 'synth_preset']
         && data.chunkCount is int
         && data.chunkCount >= 0
-        && data.chunkCount <= 20
+        && data.chunkCount <= 150
         && (!('synthPresetId' in data) || (data.synthPresetId is string && data.synthPresetId.size() <= 40))
         && (!('coverImageURL' in data) || (data.coverImageURL is string && data.coverImageURL.size() <= 150000))
         && data.playCount is int
@@ -216,10 +216,22 @@ service cloud.firestore {
         && data.isReadablePublic is bool
         && data.index is int
         && data.index >= 0
-        && data.index < 20
+        && data.index < 150
         && data.dataBase64 is string
         && data.dataBase64.size() >= 1
-        && data.dataBase64.size() <= 600000;
+        && data.dataBase64.size() <= 800000;
+    }
+
+    function isValidFavorite(data, userId, channelId) {
+      return data.keys().hasAll(['channelId', 'userId', 'createdAt'])
+        && data.keys().hasOnly(['channelId', 'userId', 'createdAt'])
+        && data.channelId is string
+        && data.channelId == channelId
+        && isValidId(data.channelId)
+        && data.userId is string
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.createdAt is timestamp;
     }
 
     function isValidListener(data, channelId, listenerId) {
@@ -342,6 +354,19 @@ service cloud.firestore {
               && incoming().totalStreams == existing().totalStreams + 1)
         );
       allow delete: if isDompinator() && isValidId(userId);
+
+      // User Followed Favorite Radio Channels
+      match /favorites/{channelId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(channelId) && isOwner(userId);
+        allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(channelId)
+          && isOwner(userId)
+          && isValidFavorite(incoming(), userId, channelId)
+          && incoming().createdAt == request.time;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(channelId) && isOwner(userId);
+      }
     }
 
     // Radio Channels
@@ -486,7 +511,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           ((isOwner(existing().ownerId) || isDompinator())
-            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artistOrHost', 'visibility', 'channelIsPublic', 'coverImageURL', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artistOrHost', 'visibility', 'channelIsPublic', 'coverImageURL', 'durationSeconds', 'updatedAt']))
           || ((existing().visibility == 'public' || existing().channelIsPublic == true)
               && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
               && incoming().playCount == existing().playCount + 1)

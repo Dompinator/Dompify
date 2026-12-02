@@ -32,6 +32,7 @@ interface LivePlayerDockProps {
   onTrackEnded?: () => void;
   onOpenChannelMenu?: (channel: RadioChannel) => void;
   onOpenTrackMenu?: (track: AudioTrack) => void;
+  onActualDurationDetected?: (track: AudioTrack, realDurationSec: number) => void;
 }
 
 export function LivePlayerDock({
@@ -42,9 +43,15 @@ export function LivePlayerDock({
   onTrackEnded,
   onOpenChannelMenu,
   onOpenTrackMenu,
+  onActualDurationDetected,
 }: LivePlayerDockProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const latestOffsetRef = useRef<number>(0);
+  latestOffsetRef.current =
+    playback?.mode === 'channel' && playback.syncState
+      ? playback.syncState.offsetSeconds
+      : 0;
   const [volume, setVolume] = useState(0.75);
   const [muted, setMuted] = useState(false);
   const [trackPos, setTrackPos] = useState(0);
@@ -58,6 +65,16 @@ export function LivePlayerDock({
     }
     synthPlayer.setVolume(volume, muted);
   }, [volume, muted]);
+
+  // Revoke previous blob URL only when audioUrl actually changes or unmounts
+  useEffect(() => {
+    const urlToRevoke = playback?.revokeOnCleanup && playback.audioUrl ? playback.audioUrl : null;
+    return () => {
+      if (urlToRevoke) {
+        URL.revokeObjectURL(urlToRevoke);
+      }
+    };
+  }, [playback?.audioUrl, playback?.revokeOnCleanup]);
 
   // Handle switching audio source (URL vs procedural synth)
   useEffect(() => {
@@ -75,10 +92,7 @@ export function LivePlayerDock({
       return;
     }
 
-    const desiredOffset =
-      playback.mode === 'channel' && playback.syncState
-        ? playback.syncState.offsetSeconds
-        : 0;
+    const desiredOffset = latestOffsetRef.current;
 
     if (playback.audioUrl && audio) {
       synthPlayer.stop();
@@ -86,8 +100,9 @@ export function LivePlayerDock({
         audio.src = playback.audioUrl;
       }
       const seekAndPlay = () => {
-        if (desiredOffset > 0 && Number.isFinite(audio.duration) && desiredOffset < audio.duration) {
-          audio.currentTime = desiredOffset;
+        const liveOffset = latestOffsetRef.current;
+        if (liveOffset > 0 && Number.isFinite(audio.duration) && liveOffset < audio.duration - 0.5) {
+          audio.currentTime = liveOffset;
         }
         if (isPlaying) {
           void audio.play().catch(() => {
@@ -114,12 +129,6 @@ export function LivePlayerDock({
         synthPlayer.stop();
       }
     }
-
-    return () => {
-      if (playback.revokeOnCleanup && playback.audioUrl) {
-        URL.revokeObjectURL(playback.audioUrl);
-      }
-    };
   }, [playback?.audioUrl, playback?.synthPresetId, playback?.isLoading, playback?.mode, playback?.syncState?.currentSlot?.track.id]);
 
   // Play / Pause toggle reaction (resumes at exact live universal sync position)
@@ -128,13 +137,13 @@ export function LivePlayerDock({
     const audio = audioRef.current;
     if (playback.audioUrl && audio) {
       if (isPlaying) {
+        const liveOffset = latestOffsetRef.current;
         if (
           playback.mode === 'channel' &&
-          playback.syncState &&
           Number.isFinite(audio.duration) &&
-          playback.syncState.offsetSeconds < audio.duration
+          liveOffset < audio.duration - 0.5
         ) {
-          audio.currentTime = playback.syncState.offsetSeconds;
+          audio.currentTime = liveOffset;
         }
         void audio.play().catch(() => {});
       } else {
@@ -142,15 +151,14 @@ export function LivePlayerDock({
       }
     } else if (playback.synthPresetId) {
       if (isPlaying) {
-        const offset = playback.syncState?.offsetSeconds ?? 0;
-        synthPlayer.start(playback.synthPresetId, offset);
+        synthPlayer.start(playback.synthPresetId, latestOffsetRef.current);
       } else {
         synthPlayer.stop();
       }
     }
   }, [isPlaying]);
 
-  // Keep native <audio> drift tightly synced in 24/7 Universal Sync mode
+  // Keep native <audio> drift synced in 24/7 Universal Sync mode without cutting off ends
   useEffect(() => {
     if (
       playback?.mode === 'channel' &&
@@ -163,8 +171,9 @@ export function LivePlayerDock({
       const expected = playback.syncState.offsetSeconds;
       if (
         Number.isFinite(audio.duration) &&
-        expected < audio.duration &&
-        Math.abs(audio.currentTime - expected) > 1.5
+        expected < audio.duration - 3 &&
+        audio.currentTime < audio.duration - 3 &&
+        Math.abs(audio.currentTime - expected) > 4.0
       ) {
         audio.currentTime = expected;
       }
@@ -236,6 +245,19 @@ export function LivePlayerDock({
     >
       <audio
         ref={audioRef}
+        onLoadedMetadata={(e) => {
+          const realDur = e.currentTarget.duration;
+          setTrackDur(Number.isFinite(realDur) ? realDur : 0);
+          if (
+            activeTrack &&
+            onActualDurationDetected &&
+            Number.isFinite(realDur) &&
+            realDur > 0 &&
+            Math.ceil(realDur) > Math.ceil(activeTrack.durationSeconds || 0)
+          ) {
+            onActualDurationDetected(activeTrack, Math.ceil(realDur));
+          }
+        }}
         onTimeUpdate={(e) => {
           setTrackPos(e.currentTarget.currentTime);
           setTrackDur(e.currentTarget.duration || 0);

@@ -466,10 +466,34 @@
         "dataBase64": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 600000
+          "maxLength": 800000
         }
       },
       "required": ["trackId", "ownerId", "isReadablePublic", "index", "dataBase64"]
+    },
+    "FavoriteChannel": {
+      "title": "FavoriteChannel",
+      "description": "User followed favorite radio channel entry",
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["channelId", "userId", "createdAt"]
     },
     "ChannelListener": {
       "title": "ChannelListener",
@@ -514,6 +538,10 @@
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Public creator profiles storing username, planTier, Plays, and Streams"
+    },
+    "/users/{userId}/favorites/{channelId}": {
+      "schema": { "$ref": "#/entities/FavoriteChannel" },
+      "description": "User followed favorite radio channels for priority ranking in Discover"
     },
     "/usernames/{usernameLower}": {
       "schema": { "$ref": "#/entities/UsernameReservation" },

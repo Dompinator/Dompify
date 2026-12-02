@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Crown, Headphones, Mic, Play, Radio, Search, Sliders, Users } from 'lucide-react';
+import { Crown, Headphones, Heart, Mic, Play, Radio, Search, Sliders, Users } from 'lucide-react';
 import { RDS_IMAGES } from '../lib/assets';
 import { formatDuration } from '../lib/cooldowns';
 import { computeUniversalSyncState } from '../lib/universalSync';
@@ -16,8 +16,10 @@ interface DiscoverViewProps {
   channelPlaylists: Record<string, PlaylistItem[]>;
   tracksById: Record<string, AudioTrack>;
   activeChannelId: string | null;
+  favoriteChannelIds: Set<string>;
   nowMs: number;
   onTuneIn: (channel: RadioChannel) => void;
+  onToggleFavorite: (channel: RadioChannel) => void;
   onOpenChannelMenu: (channel: RadioChannel) => void;
   onOpenUserProfile: (user: UserProfile) => void;
   onPlayPodcast: (podcast: Podcast) => void;
@@ -32,8 +34,10 @@ export function DiscoverView({
   channelPlaylists,
   tracksById,
   activeChannelId,
+  favoriteChannelIds,
   nowMs,
   onTuneIn,
+  onToggleFavorite,
   onOpenChannelMenu,
   onOpenUserProfile,
   onPlayPodcast,
@@ -46,7 +50,7 @@ export function DiscoverView({
 
   const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return channels.filter((ch) => {
+    const list = channels.filter((ch) => {
       const matchesGenre =
         selectedGenre === 'All' || ch.genre.toLowerCase() === selectedGenre.toLowerCase();
       const matchesQuery =
@@ -57,7 +61,13 @@ export function DiscoverView({
         ch.frequency.toLowerCase().includes(q);
       return matchesGenre && matchesQuery;
     });
-  }, [channels, searchQuery, selectedGenre]);
+    return [...list].sort((a, b) => {
+      const aFav = favoriteChannelIds.has(a.id) ? 1 : 0;
+      const bFav = favoriteChannelIds.has(b.id) ? 1 : 0;
+      if (aFav !== bFav) return bFav - aFav;
+      return b.totalPlays - a.totalPlays;
+    });
+  }, [channels, searchQuery, selectedGenre, favoriteChannelIds]);
 
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -235,12 +245,17 @@ export function DiscoverView({
               );
 
               const isTuned = activeChannelId === ch.id;
+              const isFavorite = favoriteChannelIds.has(ch.id);
 
               return (
                 <article
                   key={ch.id}
                   className={`rds-emerald-surface rounded-xl p-5 flex flex-col justify-between gap-4 transition ${
-                    isTuned ? 'ring-1 ring-emerald-400/70' : 'hover:border-emerald-400/35'
+                    isTuned
+                      ? 'ring-1 ring-emerald-400/70'
+                      : isFavorite
+                      ? 'border-emerald-400/50'
+                      : 'hover:border-emerald-400/35'
                   }`}
                 >
                   <div className="space-y-4">
@@ -303,28 +318,45 @@ export function DiscoverView({
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-emerald-500/15 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 text-xs text-slate-400 font-mono tabular-nums">
+                  <div className="pt-3 border-t border-emerald-500/15 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 text-xs text-slate-400 font-mono tabular-nums min-w-0">
                       <span className="inline-flex items-center gap-1">
                         <Headphones className="w-3.5 h-3.5 text-emerald-400" />
                         {ch.activeListeners}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span>{ch.totalPlays.toLocaleString()} plays</span>
+                      <span className="truncate">{ch.totalPlays.toLocaleString()} plays</span>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onTuneIn(ch)}
-                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                        isTuned
-                          ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
-                          : 'rds-emerald-material text-slate-950 hover:brightness-110'
-                      }`}
-                    >
-                      <Play className="w-3.5 h-3.5" />
-                      {isTuned ? 'Tuned In' : 'Tune In'}
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onToggleFavorite(ch)}
+                        aria-label={isFavorite ? `Unfollow ${ch.name}` : `Follow ${ch.name}`}
+                        title={isFavorite ? 'Following (Pinned at top)' : 'Follow Favorite Radio'}
+                        className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                          isFavorite
+                            ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                            : 'border-emerald-500/20 bg-[#0A1310] text-slate-300 hover:border-emerald-400/50 hover:text-white'
+                        }`}
+                      >
+                        <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-emerald-400 text-emerald-400' : ''}`} />
+                        <span>{isFavorite ? 'Following' : 'Follow'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onTuneIn(ch)}
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                          isTuned
+                            ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                            : 'rds-emerald-material text-slate-950 hover:brightness-110'
+                        }`}
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        {isTuned ? 'Tuned In' : 'Tune In'}
+                      </button>
+                    </div>
                   </div>
                 </article>
               );

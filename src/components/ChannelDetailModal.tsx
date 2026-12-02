@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Camera, Check, Globe, Headphones, Lock, Play, Trash2, X } from 'lucide-react';
+import { ArrowRight, Camera, Check, Globe, Headphones, Heart, Lock, Play, Trash2, X } from 'lucide-react';
 import { compressSquareImageToDataUrl } from '../services/rdsService';
 import {
   normalizeRadioGenre,
@@ -17,9 +17,11 @@ interface ChannelDetailModalProps {
   channel: RadioChannel | null;
   creatorProfile: UserProfile | null;
   isOwner: boolean;
+  isFavorite?: boolean;
   onClose: () => void;
   onOpenCreatorProfile: (creatorId: string) => void;
   onTuneIn: (channel: RadioChannel) => void;
+  onToggleFavorite?: (channel: RadioChannel) => void;
   onOpenDashboard: (channelId: string) => void;
   onUpdateChannel: (
     channel: RadioChannel,
@@ -40,9 +42,11 @@ export function ChannelDetailModal({
   channel,
   creatorProfile,
   isOwner,
+  isFavorite = false,
   onClose,
   onOpenCreatorProfile,
   onTuneIn,
+  onToggleFavorite,
   onOpenDashboard,
   onUpdateChannel,
 }: ChannelDetailModalProps) {
@@ -199,14 +203,30 @@ export function ChannelDetailModal({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onTuneIn(channel)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 cursor-pointer shrink-0"
-          >
-            <Play className="w-3.5 h-3.5" />
-            Tune In
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onToggleFavorite && (
+              <button
+                type="button"
+                onClick={() => onToggleFavorite(channel)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                  isFavorite
+                    ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                    : 'border-emerald-500/25 bg-[#0B1210] text-slate-300 hover:border-emerald-400'
+                }`}
+              >
+                <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-emerald-400 text-emerald-400' : ''}`} />
+                <span>{isFavorite ? 'Following' : 'Follow'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onTuneIn(channel)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 cursor-pointer shrink-0"
+            >
+              <Play className="w-3.5 h-3.5" />
+              Tune In
+            </button>
+          </div>
         </div>
 
         {/* Owner Quick Edit Controls */}

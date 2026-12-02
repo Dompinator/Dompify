@@ -40,10 +40,10 @@ export function validateAudioFileFormat(file: File): ValidatedAudioFile {
     };
   }
 
-  if (file.size > 100 * 1024 * 1024) {
+  if (file.size > 65 * 1024 * 1024) {
     return {
       ok: false,
-      error: 'File exceeds the 100 MB maximum limit.',
+      error: 'File exceeds the 65 MB maximum upload limit.',
     };
   }
 
@@ -57,6 +57,28 @@ export function validateAudioFileFormat(file: File): ValidatedAudioFile {
   };
 }
 
+async function decodeDurationWithAudioContext(file: File): Promise<number | null> {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    const ctx = new AudioCtx();
+    try {
+      const buffer = await file.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(buffer.slice(0));
+      if (Number.isFinite(decoded.duration) && decoded.duration > 0) {
+        return Math.ceil(decoded.duration);
+      }
+      return null;
+    } finally {
+      void ctx.close().catch(() => {});
+    }
+  } catch {
+    return null;
+  }
+}
+
 export function extractAudioDuration(file: File): Promise<number> {
   return new Promise((resolve) => {
     const objectUrl = URL.createObjectURL(file);
@@ -64,16 +86,30 @@ export function extractAudioDuration(file: File): Promise<number> {
     audio.preload = 'metadata';
 
     let settled = false;
-    const finish = (seconds: number) => {
+    const finish = async (rawSeconds: number | null) => {
       if (settled) return;
       settled = true;
       URL.revokeObjectURL(objectUrl);
-      resolve(Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : 120);
+      if (rawSeconds !== null && Number.isFinite(rawSeconds) && rawSeconds > 0) {
+        resolve(Math.max(1, Math.ceil(rawSeconds)));
+        return;
+      }
+      const decoded = await decodeDurationWithAudioContext(file);
+      resolve(decoded && decoded > 0 ? decoded : 180);
     };
 
-    audio.onloadedmetadata = () => finish(audio.duration);
-    audio.onerror = () => finish(120);
-    setTimeout(() => finish(120), 4000);
+    audio.onloadedmetadata = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        void finish(audio.duration);
+      }
+    };
+    audio.ondurationchange = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        void finish(audio.duration);
+      }
+    };
+    audio.onerror = () => void finish(null);
+    setTimeout(() => void finish(null), 12000);
 
     audio.src = objectUrl;
   });

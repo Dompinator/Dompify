@@ -1,13 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth, testConnection } from './lib/firebase';
-import {
-  STARTER_CHANNELS,
-  STARTER_PLAYLIST_ITEMS,
-  STARTER_PODCASTS,
-  STARTER_TRACKS,
-  STARTER_USERS,
-} from './lib/seedData';
+import { STARTER_PODCASTS } from './lib/seedData';
 import { computeUniversalSyncState } from './lib/universalSync';
 import {
   attachPublicTrackToChannel,
@@ -20,17 +14,21 @@ import {
   isDompinatorAccount,
   joinChannelPresence,
   leaveChannelPresence,
+  loadLocalFavoriteChannelIds,
   recordChannelPlayWithCooldown,
   recordPodcastPlayWithCooldown,
   recordTrackStreamWithCooldown,
   removePlaylistItemFromChannel,
   resolveTrackAudioSource,
+  saveLocalFavoriteChannelIds,
+  setFavoriteChannel,
   signInWithEmailPassword,
   signInWithGooglePopup,
   subscribeAllUsers,
   subscribeChannelListeners,
   subscribeChannelTracksAndPlaylist,
   subscribeMyChannels,
+  subscribeMyFavoriteChannelIds,
   subscribePublicChannels,
   subscribePublicSongs,
   subscribeUserProfile,
@@ -40,6 +38,7 @@ import {
   toggleTrackVisibility,
   updateChannelSettings,
   updateTrackDetails,
+  updateTrackDuration,
   updateUserPlanTier,
   updateUserProfilePhoto,
   uploadAudioTrackToChannel,
@@ -92,17 +91,14 @@ function RDSAppContent() {
   const [firestoreUsers, setFirestoreUsers] = useState<UserProfile[]>([]);
   const [podcasts, setPodcasts] = useState<Podcast[]>(STARTER_PODCASTS);
 
-  // Per-channel playlists & tracks cache
-  const [channelPlaylists, setChannelPlaylists] = useState<Record<string, PlaylistItem[]>>({
-    ...STARTER_PLAYLIST_ITEMS,
-  });
-  const [tracksById, setTracksById] = useState<Record<string, AudioTrack>>(() => {
-    const map: Record<string, AudioTrack> = {};
-    STARTER_TRACKS.forEach((t) => {
-      map[t.id] = t;
-    });
-    return map;
-  });
+  // Favorite radio channels (persisted in Firestore when signed in + localStorage fallback)
+  const [favoriteChannelIdsList, setFavoriteChannelIdsList] = useState<string[]>(() =>
+    loadLocalFavoriteChannelIds()
+  );
+
+  // Per-channel playlists & tracks cache (100% real Firestore records)
+  const [channelPlaylists, setChannelPlaylists] = useState<Record<string, PlaylistItem[]>>({});
+  const [tracksById, setTracksById] = useState<Record<string, AudioTrack>>({});
   const [dashboardListeners, setDashboardListeners] = useState<ChannelListener[]>([]);
 
   // Universal 24/7 Clock
@@ -171,11 +167,21 @@ function RDSAppContent() {
     };
   }, []);
 
-  // Subscribe to owned channels when signed in
+  // Subscribe to owned channels & favorite radio channels when signed in
   useEffect(() => {
-    if (!user) return;
-    return subscribeMyChannels(user.uid, setMyChannels);
+    if (!user) {
+      setFavoriteChannelIdsList(loadLocalFavoriteChannelIds());
+      return;
+    }
+    const unsubMyCh = subscribeMyChannels(user.uid, setMyChannels);
+    const unsubFavs = subscribeMyFavoriteChannelIds(user.uid, setFavoriteChannelIdsList);
+    return () => {
+      unsubMyCh();
+      unsubFavs();
+    };
   }, [user?.uid]);
+
+  const viewerIsDompinator = isDompinatorAccount(profile, user);
 
   // Subscribe to songs for whichever profile modal is open
   useEffect(() => {
@@ -183,27 +189,18 @@ function RDSAppContent() {
       setViewingProfileSongs([]);
       return;
     }
-    if (viewingProfile.isStarterDemo) {
-      setViewingProfileSongs(
-        STARTER_TRACKS.filter(
-          (t) => t.kind === 'song' && t.ownerId === viewingProfile.uid
-        )
-      );
-      return;
-    }
-    return subscribeUserSongs(viewingProfile.uid, setViewingProfileSongs);
-  }, [viewingProfile?.uid, viewingProfile?.isStarterDemo]);
+    const includePrivate = Boolean(
+      user && (viewingProfile.uid === user.uid || viewerIsDompinator)
+    );
+    return subscribeUserSongs(viewingProfile.uid, includePrivate, setViewingProfileSongs);
+  }, [viewingProfile?.uid, user?.uid, viewerIsDompinator]);
 
-  // Keep viewingProfile synced with live Firestore updates
-  const allUsers = useMemo(() => {
-    const merged = [...firestoreUsers, ...STARTER_USERS];
-    const seen = new Set<string>();
-    return merged.filter((u) => {
-      if (seen.has(u.uid)) return false;
-      seen.add(u.uid);
-      return true;
-    });
-  }, [firestoreUsers]);
+  const favoriteChannelIds = useMemo(
+    () => new Set(favoriteChannelIdsList),
+    [favoriteChannelIdsList]
+  );
+
+  const allUsers = firestoreUsers;
 
   const syncedViewingProfile = useMemo(() => {
     if (!viewingProfile) return null;
@@ -211,25 +208,8 @@ function RDSAppContent() {
     return allUsers.find((u) => u.uid === viewingProfile.uid) || viewingProfile;
   }, [viewingProfile, profile, allUsers]);
 
-  const publicChannels = useMemo(() => {
-    const merged = [...firestorePublicChannels, ...STARTER_CHANNELS];
-    const seen = new Set<string>();
-    return merged.filter((ch) => {
-      if (seen.has(ch.id)) return false;
-      seen.add(ch.id);
-      return true;
-    });
-  }, [firestorePublicChannels]);
-
-  const publicSongs = useMemo(() => {
-    const merged = [...firestorePublicSongs, ...STARTER_TRACKS.filter((t) => t.kind === 'song')];
-    const seen = new Set<string>();
-    return merged.filter((t) => {
-      if (t.kind !== 'song' || seen.has(t.id)) return false;
-      seen.add(t.id);
-      return true;
-    });
-  }, [firestorePublicSongs]);
+  const publicChannels = firestorePublicChannels;
+  const publicSongs = firestorePublicSongs;
 
   const allFirestoreChannelIds = useMemo(() => {
     const ids = new Set<string>();
@@ -308,20 +288,25 @@ function RDSAppContent() {
         void recordTrackStreamWithCooldown(nextTrack);
       }
 
-      void resolveTrackAudioSource(nextTrack).then((src) => {
-        setPlayback((prev) => {
-          if (!prev || prev.mode !== 'channel' || prev.channel?.id !== ch.id) return prev;
-          return {
-            ...prev,
-            channel: ch,
-            syncState: nextSync,
-            audioUrl: src.kind === 'url' ? src.url : null,
-            synthPresetId: src.kind === 'synth' ? src.presetId : null,
-            revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
-            isLoading: false,
-          };
+      void resolveTrackAudioSource(nextTrack)
+        .then((src) => {
+          setPlayback((prev) => {
+            if (!prev || prev.mode !== 'channel' || prev.channel?.id !== ch.id) return prev;
+            return {
+              ...prev,
+              channel: ch,
+              syncState: nextSync,
+              audioUrl: src.kind === 'url' ? src.url : null,
+              synthPresetId: src.kind === 'synth' ? src.presetId : null,
+              revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
+              isLoading: false,
+            };
+          });
+        })
+        .catch((err) => {
+          showNotice(err instanceof Error ? err.message : 'Unable to load broadcast track audio.');
+          setPlayback((prev) => (prev ? { ...prev, isLoading: false } : null));
         });
-      });
     } else {
       setPlayback((prev) =>
         prev && prev.mode === 'channel'
@@ -399,17 +384,22 @@ function RDSAppContent() {
     if (sync.currentSlot) {
       lastLoadedTrackIdRef.current = sync.currentSlot.track.id;
       void recordTrackStreamWithCooldown(sync.currentSlot.track);
-      const src = await resolveTrackAudioSource(sync.currentSlot.track);
-      setPlayback((prev) => {
-        if (!prev || prev.mode !== 'channel' || prev.channel?.id !== channel.id) return prev;
-        return {
-          ...prev,
-          audioUrl: src.kind === 'url' ? src.url : null,
-          synthPresetId: src.kind === 'synth' ? src.presetId : null,
-          revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
-          isLoading: false,
-        };
-      });
+      try {
+        const src = await resolveTrackAudioSource(sync.currentSlot.track);
+        setPlayback((prev) => {
+          if (!prev || prev.mode !== 'channel' || prev.channel?.id !== channel.id) return prev;
+          return {
+            ...prev,
+            audioUrl: src.kind === 'url' ? src.url : null,
+            synthPresetId: src.kind === 'synth' ? src.presetId : null,
+            revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
+            isLoading: false,
+          };
+        });
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : 'Unable to load radio audio.');
+        setPlayback((prev) => (prev ? { ...prev, isLoading: false } : null));
+      }
     }
   };
 
@@ -436,17 +426,46 @@ function RDSAppContent() {
       showNotice(`Streaming "${track.title}". Next stream count in ${secs}s.`);
     }
 
-    const src = await resolveTrackAudioSource(track);
-    setPlayback((prev) => {
-      if (!prev || prev.mode !== 'track' || prev.track?.id !== track.id) return prev;
-      return {
-        ...prev,
-        audioUrl: src.kind === 'url' ? src.url : null,
-        synthPresetId: src.kind === 'synth' ? src.presetId : null,
-        revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
-        isLoading: false,
-      };
-    });
+    try {
+      const src = await resolveTrackAudioSource(track);
+      setPlayback((prev) => {
+        if (!prev || prev.mode !== 'track' || prev.track?.id !== track.id) return prev;
+        return {
+          ...prev,
+          audioUrl: src.kind === 'url' ? src.url : null,
+          synthPresetId: src.kind === 'synth' ? src.presetId : null,
+          revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
+          isLoading: false,
+        };
+      });
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Unable to load this song.');
+      setIsPlaying(false);
+      setPlayback(null);
+    }
+  };
+
+  const handleToggleFavoriteChannel = async (channel: RadioChannel) => {
+    const currentlyFav = favoriteChannelIds.has(channel.id);
+    const nextFav = !currentlyFav;
+    const nextList = nextFav
+      ? Array.from(new Set([...favoriteChannelIdsList, channel.id]))
+      : favoriteChannelIdsList.filter((id) => id !== channel.id);
+    setFavoriteChannelIdsList(nextList);
+    saveLocalFavoriteChannelIds(nextList);
+
+    if (user) {
+      try {
+        await setFavoriteChannel(user.uid, channel.id, nextFav);
+      } catch (err) {
+        showNotice(err instanceof Error ? err.message : 'Could not update favorite radio.');
+      }
+    }
+    showNotice(
+      nextFav
+        ? `Following "${channel.name}" — pinned to the top of Discover.`
+        : `Unfollowed "${channel.name}".`
+    );
   };
 
   const handlePlayPodcast = async (podcast: Podcast) => {
@@ -543,7 +562,27 @@ function RDSAppContent() {
     setActiveSongMenu(t);
   };
 
-  const viewerIsDompinator = isDompinatorAccount(profile, user);
+  const syncedProfileChannels = useMemo(() => {
+    if (!syncedViewingProfile) return [];
+    const uid = syncedViewingProfile.uid;
+    const isOwnOrDom = Boolean(user && (user.uid === uid || viewerIsDompinator));
+    const combined =
+      user && user.uid === uid
+        ? [...myChannels, ...publicChannels.filter((c) => c.ownerId === uid)]
+        : publicChannels.filter((c) => c.ownerId === uid);
+    const seen = new Set<string>();
+    return combined.filter((c) => {
+      if (seen.has(c.id)) return false;
+      if (!c.isPublic && !isOwnOrDom) return false;
+      seen.add(c.id);
+      return true;
+    });
+  }, [syncedViewingProfile, user, viewerIsDompinator, myChannels, publicChannels]);
+
+  const syncedProfilePodcasts = useMemo(() => {
+    if (!syncedViewingProfile) return [];
+    return podcasts.filter((p) => p.ownerId === syncedViewingProfile.uid);
+  }, [syncedViewingProfile, podcasts]);
 
   const breadcrumbLabel = dashboardChannel
     ? `My Channels / ${dashboardChannel.name}`
@@ -584,8 +623,10 @@ function RDSAppContent() {
             channelPlaylists={channelPlaylists}
             tracksById={tracksById}
             activeChannelId={playback?.mode === 'channel' ? playback.channel?.id || null : null}
+            favoriteChannelIds={favoriteChannelIds}
             nowMs={nowMs}
             onTuneIn={(ch) => void handleTuneIn(ch)}
+            onToggleFavorite={(ch) => void handleToggleFavoriteChannel(ch)}
             onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
             onOpenUserProfile={(u) => setViewingProfile(u)}
             onPlayPodcast={(pod) => void handlePlayPodcast(pod)}
@@ -724,6 +765,15 @@ function RDSAppContent() {
         }}
         onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
         onOpenTrackMenu={(t) => handleOpenTrackOrPodcastMenu(t)}
+        onActualDurationDetected={(track, realDurationSec) => {
+          setTracksById((prev) => ({
+            ...prev,
+            [track.id]: { ...track, durationSeconds: realDurationSec },
+          }));
+          if (user && track.ownerId === user.uid) {
+            void updateTrackDuration(track.id, realDurationSec);
+          }
+        }}
       />
 
       <AuthModal
@@ -809,6 +859,7 @@ function RDSAppContent() {
             : null
         }
         isOwner={Boolean(user && syncedChannelMenu && user.uid === syncedChannelMenu.ownerId)}
+        isFavorite={Boolean(syncedChannelMenu && favoriteChannelIds.has(syncedChannelMenu.id))}
         onClose={() => setActiveChannelMenu(null)}
         onOpenCreatorProfile={(creatorId) => {
           const found = allUsers.find((u) => u.uid === creatorId);
@@ -816,6 +867,7 @@ function RDSAppContent() {
           if (found) setViewingProfile(found);
         }}
         onTuneIn={(ch) => void handleTuneIn(ch)}
+        onToggleFavorite={(ch) => void handleToggleFavoriteChannel(ch)}
         onOpenDashboard={(chId) => {
           setActiveSection('my_channels');
           setSelectedDashboardChannelId(chId);
@@ -833,6 +885,9 @@ function RDSAppContent() {
         )}
         viewerIsDompinator={viewerIsDompinator}
         userSongs={viewingProfileSongs}
+        userChannels={syncedProfileChannels}
+        userPodcasts={syncedProfilePodcasts}
+        favoriteChannelIds={favoriteChannelIds}
         onClose={() => setViewingProfile(null)}
         onPromotePro={async (target, nextTier) => {
           await updateUserPlanTier(target.uid, nextTier);
@@ -882,6 +937,19 @@ function RDSAppContent() {
         }}
         onPlaySong={(t) => void handlePlaySong(t)}
         onOpenSongMenu={(t) => setActiveSongMenu(t)}
+        onTuneInChannel={(ch) => {
+          setViewingProfile(null);
+          void handleTuneIn(ch);
+        }}
+        onToggleFavoriteChannel={(ch) => void handleToggleFavoriteChannel(ch)}
+        onOpenChannelMenu={(ch) => {
+          setViewingProfile(null);
+          setActiveChannelMenu(ch);
+        }}
+        onPlayPodcast={(pod) => {
+          setViewingProfile(null);
+          void handlePlayPodcast(pod);
+        }}
         onSignOut={handleSignOut}
       />
     </>

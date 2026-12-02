@@ -26,11 +26,12 @@ import {
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import { extractAudioDuration, validateAudioFileFormat } from '../lib/audioValidator';
 import {
-  base64ChunksToBlobUrl,
+  base64ChunksToBlob,
   deleteLocalAudioBlob,
   fileToBase64Chunks,
   getLocalAudioBlob,
   MAX_FIRESTORE_AUDIO_BYTES,
+  MAX_FIRESTORE_CHUNKS,
   saveAudioBlobLocally,
 } from '../lib/indexedDbAudio';
 import {
@@ -352,7 +353,7 @@ function mapChannelDoc(id: string, d: Record<string, unknown>): RadioChannel {
     ownerName: String(d.ownerName || 'Broadcaster'),
     name: String(d.name || 'Untitled Radio'),
     tagline: String(d.tagline || ''),
-    genre: String(d.genre || 'Music'),
+    genre: String(d.genre || 'Electronic'),
     frequency: String(d.frequency || '100.0 FM'),
     coverType: (d.coverType as CoverType) || 'emerald_shield',
     coverImageURL: d.coverImageURL ? String(d.coverImageURL) : undefined,
@@ -715,6 +716,29 @@ export async function deleteRadioChannel(profile: UserProfile, channel: RadioCha
   }
 }
 
+async function writeTrackChunksBatched(
+  trackId: string,
+  ownerId: string,
+  isReadablePublic: boolean,
+  chunks: string[]
+): Promise<void> {
+  const BATCH_CHUNK_COUNT = 8; // ~5.6 MB max per Firestore batch (well below 10 MiB limit)
+  for (let start = 0; start < chunks.length; start += BATCH_CHUNK_COUNT) {
+    const batch = writeBatch(db);
+    const end = Math.min(start + BATCH_CHUNK_COUNT, chunks.length);
+    for (let idx = start; idx < end; idx++) {
+      batch.set(doc(db, 'tracks', trackId, 'chunks', `chunk_${idx}`), {
+        trackId,
+        ownerId,
+        isReadablePublic,
+        index: idx,
+        dataBase64: chunks[idx],
+      });
+    }
+    await batch.commit();
+  }
+}
+
 export async function uploadAudioTrackToChannel(
   user: User,
   profile: UserProfile,
@@ -731,30 +755,28 @@ export async function uploadAudioTrackToChannel(
   if (!validation.ok || !validation.normalizedMimeType) {
     throw new Error(validation.error || 'Invalid audio file. Only .mp3 and .m4a are accepted.');
   }
+  if (file.size > MAX_FIRESTORE_AUDIO_BYTES) {
+    throw new Error('Audio file exceeds the 65 MB limit.');
+  }
 
   // Talk parts are strictly private to their channel
   const effectiveVisibility: TrackVisibility = kind === 'talk' ? 'channel_only' : visibility;
 
   const durationSeconds = await extractAudioDuration(file);
+  const chunks = await fileToBase64Chunks(file);
+  if (chunks.length === 0 || chunks.length > MAX_FIRESTORE_CHUNKS) {
+    throw new Error('Audio file is empty or exceeds the maximum chunk count (150 chunks).');
+  }
+
   const trackId = makeId('trk');
   const itemId = makeId('pli');
   const path = `tracks/${trackId}`;
+  const storageMode: AudioTrack['storageMode'] = 'firestore_chunks';
+  const chunkCount = chunks.length;
 
   await saveAudioBlobLocally(trackId, file);
 
-  let storageMode: AudioTrack['storageMode'] = 'local_indexeddb';
-  let chunkCount = 0;
-
   try {
-    let chunks: string[] = [];
-    if (file.size <= MAX_FIRESTORE_AUDIO_BYTES) {
-      chunks = await fileToBase64Chunks(file);
-      if (chunks.length > 0 && chunks.length <= 20) {
-        storageMode = 'firestore_chunks';
-        chunkCount = chunks.length;
-      }
-    }
-
     await setDoc(doc(db, 'tracks', trackId), {
       id: trackId,
       ownerId: user.uid,
@@ -778,6 +800,9 @@ export async function uploadAudioTrackToChannel(
       updatedAt: serverTimestamp(),
     });
 
+    const isReadablePublic = effectiveVisibility === 'public' || channel.isPublic;
+    await writeTrackChunksBatched(trackId, user.uid, isReadablePublic, chunks);
+
     const batch = writeBatch(db);
     batch.set(doc(db, 'channels', channel.id, 'playlistItems', itemId), {
       id: itemId,
@@ -799,21 +824,6 @@ export async function uploadAudioTrackToChannel(
     });
 
     await batch.commit();
-
-    if (storageMode === 'firestore_chunks') {
-      const isReadablePublic = effectiveVisibility === 'public' || channel.isPublic;
-      const chunkBatch = writeBatch(db);
-      chunks.forEach((dataBase64, idx) => {
-        chunkBatch.set(doc(db, 'tracks', trackId, 'chunks', `chunk_${idx}`), {
-          trackId,
-          ownerId: user.uid,
-          isReadablePublic,
-          index: idx,
-          dataBase64,
-        });
-      });
-      await chunkBatch.commit();
-    }
 
     return {
       id: trackId,
@@ -1099,6 +1109,21 @@ export async function leaveChannelPresence(channel: RadioChannel, user: User | n
   }
 }
 
+export async function updateTrackDuration(
+  trackId: string,
+  durationSeconds: number
+): Promise<void> {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return;
+  try {
+    await updateDoc(doc(db, 'tracks', trackId), {
+      durationSeconds: Math.ceil(durationSeconds),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal duration sync
+  }
+}
+
 export async function resolveTrackAudioSource(
   track: AudioTrack
 ): Promise<{ kind: 'url'; url: string; revoke: boolean } | { kind: 'synth'; presetId: string }> {
@@ -1112,21 +1137,35 @@ export async function resolveTrackAudioSource(
   }
 
   if (track.storageMode === 'firestore_chunks' && track.chunkCount > 0) {
-    try {
-      const snap = await getDocs(
-        query(collection(db, 'tracks', track.id, 'chunks'), orderBy('index', 'asc'))
-      );
-      const chunks = snap.docs.map((d) => String(d.data().dataBase64 || ''));
-      if (chunks.length > 0) {
-        const blobUrl = base64ChunksToBlobUrl(chunks, track.mimeType);
-        return { kind: 'url', url: blobUrl, revoke: true };
+    // Fetch each chunk directly by deterministic ID (uses `allow get` which checks parent track readability)
+    const chunks: string[] = new Array(track.chunkCount);
+    const CONCURRENCY = 8;
+    for (let start = 0; start < track.chunkCount; start += CONCURRENCY) {
+      const end = Math.min(start + CONCURRENCY, track.chunkCount);
+      const batchPromises: Promise<void>[] = [];
+      for (let i = start; i < end; i++) {
+        batchPromises.push(
+          getDoc(doc(db, 'tracks', track.id, 'chunks', `chunk_${i}`)).then((snap) => {
+            if (!snap.exists()) {
+              throw new Error(`Missing audio chunk ${i} for "${track.title}".`);
+            }
+            chunks[i] = String(snap.data().dataBase64 || '');
+          })
+        );
       }
-    } catch (error) {
-      console.error('Failed to load Firestore audio chunks', error);
+      await Promise.all(batchPromises);
+    }
+
+    if (chunks.length > 0 && chunks.every((c) => c.length > 0)) {
+      const blob = base64ChunksToBlob(chunks, track.mimeType);
+      await saveAudioBlobLocally(track.id, blob);
+      return { kind: 'url', url: URL.createObjectURL(blob), revoke: true };
     }
   }
 
-  return { kind: 'synth', presetId: 'emerald_pulse' };
+  throw new Error(
+    `Audio data for "${track.title}" could not be loaded on this device. Please re-upload the .mp3 or .m4a file so it syncs across devices.`
+  );
 }
 
 export async function compressSquareImageToDataUrl(file: File, size = 192): Promise<string> {
@@ -1175,10 +1214,17 @@ export async function updateUserProfilePhoto(uid: string, photoURL: string): Pro
 
 export function subscribeUserSongs(
   uid: string,
+  includePrivate: boolean,
   onData: (songs: AudioTrack[]) => void
 ): Unsubscribe {
   const path = 'tracks';
-  const q = query(collection(db, 'tracks'), where('ownerId', '==', uid));
+  const q = includePrivate
+    ? query(collection(db, 'tracks'), where('ownerId', '==', uid))
+    : query(
+        collection(db, 'tracks'),
+        where('ownerId', '==', uid),
+        where('visibility', '==', 'public')
+      );
   return onSnapshot(
     q,
     (snap) => {
@@ -1205,26 +1251,24 @@ export async function uploadSongToProfile(
   if (!validation.ok || !validation.normalizedMimeType) {
     throw new Error(validation.error || 'Invalid audio file. Only .mp3 and .m4a are accepted.');
   }
+  if (file.size > MAX_FIRESTORE_AUDIO_BYTES) {
+    throw new Error('Audio file exceeds the 65 MB limit.');
+  }
 
   const durationSeconds = await extractAudioDuration(file);
+  const chunks = await fileToBase64Chunks(file);
+  if (chunks.length === 0 || chunks.length > MAX_FIRESTORE_CHUNKS) {
+    throw new Error('Audio file is empty or exceeds the maximum chunk count (150 chunks).');
+  }
+
   const trackId = makeId('trk');
   const path = `tracks/${trackId}`;
+  const storageMode: AudioTrack['storageMode'] = 'firestore_chunks';
+  const chunkCount = chunks.length;
 
   await saveAudioBlobLocally(trackId, file);
 
-  let storageMode: AudioTrack['storageMode'] = 'local_indexeddb';
-  let chunkCount = 0;
-
   try {
-    let chunks: string[] = [];
-    if (file.size <= MAX_FIRESTORE_AUDIO_BYTES) {
-      chunks = await fileToBase64Chunks(file);
-      if (chunks.length > 0 && chunks.length <= 20) {
-        storageMode = 'firestore_chunks';
-        chunkCount = chunks.length;
-      }
-    }
-
     await setDoc(doc(db, 'tracks', trackId), {
       id: trackId,
       ownerId: user.uid,
@@ -1248,20 +1292,8 @@ export async function uploadSongToProfile(
       updatedAt: serverTimestamp(),
     });
 
-    if (storageMode === 'firestore_chunks') {
-      const isReadablePublic = visibility === 'public';
-      const chunkBatch = writeBatch(db);
-      chunks.forEach((dataBase64, idx) => {
-        chunkBatch.set(doc(db, 'tracks', trackId, 'chunks', `chunk_${idx}`), {
-          trackId,
-          ownerId: user.uid,
-          isReadablePublic,
-          index: idx,
-          dataBase64,
-        });
-      });
-      await chunkBatch.commit();
-    }
+    const isReadablePublic = visibility === 'public';
+    await writeTrackChunksBatched(trackId, user.uid, isReadablePublic, chunks);
 
     return {
       id: trackId,
@@ -1287,5 +1319,65 @@ export async function uploadSongToProfile(
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+const LOCAL_FAV_KEY = 'rds_favorite_channels_v1';
+
+export function loadLocalFavoriteChannelIds(): string[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_FAV_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalFavoriteChannelIds(ids: string[]): void {
+  try {
+    localStorage.setItem(LOCAL_FAV_KEY, JSON.stringify(ids));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function subscribeMyFavoriteChannelIds(
+  uid: string,
+  onData: (ids: string[]) => void
+): Unsubscribe {
+  const path = `users/${uid}/favorites`;
+  const q = query(collection(db, 'users', uid, 'favorites'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const ids = snap.docs.map((d) => d.id);
+      saveLocalFavoriteChannelIds(ids);
+      onData(ids);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function setFavoriteChannel(
+  uid: string,
+  channelId: string,
+  isFavorite: boolean
+): Promise<void> {
+  const path = `users/${uid}/favorites/${channelId}`;
+  try {
+    const ref = doc(db, 'users', uid, 'favorites', channelId);
+    if (isFavorite) {
+      await setDoc(ref, {
+        channelId,
+        userId: uid,
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await deleteDoc(ref);
+    }
+  } catch (error) {
+    handleFirestoreError(error, isFavorite ? OperationType.CREATE : OperationType.DELETE, path);
   }
 }

@@ -5,26 +5,37 @@ import {
   Check,
   Crown,
   Globe,
+  Headphones,
+  Heart,
   Image as ImageIcon,
   Lock,
   LogOut,
+  Megaphone,
+  Mic,
+  Music,
   Pencil,
   Play,
+  Radio,
   Upload,
   X,
 } from 'lucide-react';
 import { validateAudioFileFormat } from '../lib/audioValidator';
 import { formatDuration } from '../lib/cooldowns';
 import { compressSquareImageToDataUrl } from '../services/rdsService';
-import type { AudioTrack, TrackVisibility, UserProfile } from '../types/rds';
-import { SongCoverArt } from './HexShieldArt';
+import type { AudioTrack, Podcast, RadioChannel, TrackVisibility, UserProfile } from '../types/rds';
+import { ChannelShieldCover, SongCoverArt } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
+
+type ProfileSectionTab = 'songs' | 'radio_podcasts' | 'ads';
 
 interface UserProfileModalProps {
   profile: UserProfile | null;
   isOwnProfile: boolean;
   viewerIsDompinator: boolean;
   userSongs: AudioTrack[];
+  userChannels: RadioChannel[];
+  userPodcasts: Podcast[];
+  favoriteChannelIds: Set<string>;
   onClose: () => void;
   onPromotePro: (targetUser: UserProfile, nextTier: 'pro' | 'standard') => Promise<void>;
   onChangePfpFile: (file: File) => Promise<void>;
@@ -39,6 +50,10 @@ interface UserProfileModalProps {
   onToggleSongVisibility: (track: AudioTrack, next: TrackVisibility) => Promise<void>;
   onPlaySong: (track: AudioTrack) => void;
   onOpenSongMenu?: (track: AudioTrack) => void;
+  onTuneInChannel: (channel: RadioChannel) => void;
+  onToggleFavoriteChannel: (channel: RadioChannel) => void;
+  onOpenChannelMenu?: (channel: RadioChannel) => void;
+  onPlayPodcast: (podcast: Podcast) => void;
   onSignOut?: () => Promise<void>;
 }
 
@@ -47,6 +62,9 @@ export function UserProfileModal({
   isOwnProfile,
   viewerIsDompinator,
   userSongs,
+  userChannels,
+  userPodcasts,
+  favoriteChannelIds,
   onClose,
   onPromotePro,
   onChangePfpFile,
@@ -55,8 +73,13 @@ export function UserProfileModal({
   onToggleSongVisibility,
   onPlaySong,
   onOpenSongMenu,
+  onTuneInChannel,
+  onToggleFavoriteChannel,
+  onOpenChannelMenu,
+  onPlayPodcast,
   onSignOut,
 }: UserProfileModalProps) {
+  const [activeTab, setActiveTab] = useState<ProfileSectionTab>('songs');
   const [pfpBusy, setPfpBusy] = useState(false);
   const [pfpError, setPfpError] = useState<string | null>(null);
   const [promoteBusy, setPromoteBusy] = useState(false);
@@ -347,204 +370,398 @@ export function UserProfileModal({
           </div>
         </div>
 
-        {/* Profile "Songs" Section */}
+        {/* 3 Profile Sections: Songs | Radio & Podcasts | ADS (soon) */}
         <div className="space-y-4 pt-2 border-t border-emerald-500/15">
-          <div className="flex items-center justify-between">
-            <h3 className="font-display text-lg font-semibold text-white">
-              Songs ({userSongs.length})
-            </h3>
-            <span className="text-xs text-slate-400">
-              {isOwnProfile ? 'Upload .mp3 or .m4a (No .wav)' : `Songs by ${profile.username}`}
-            </span>
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#080E0C] border border-emerald-500/20 w-fit">
+            <button
+              type="button"
+              onClick={() => setActiveTab('songs')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer transition ${
+                activeTab === 'songs'
+                  ? 'bg-emerald-500/20 text-emerald-200'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Music className="w-3.5 h-3.5" />
+              <span>Songs ({userSongs.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('radio_podcasts')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer transition ${
+                activeTab === 'radio_podcasts'
+                  ? 'bg-emerald-500/20 text-emerald-200'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              <span>Radio &amp; Podcasts ({userChannels.length + userPodcasts.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('ads')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer transition ${
+                activeTab === 'ads'
+                  ? 'bg-emerald-500/20 text-emerald-200'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Megaphone className="w-3.5 h-3.5" />
+              <span>ADS (soon)</span>
+            </button>
           </div>
 
-          {/* Upload Song to Profile Form (Own Profile only) */}
-          {isOwnProfile && !profile.isStarterDemo && (
-            <form
-              onSubmit={handleUploadSubmit}
-              className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-4 space-y-3"
-            >
-              {songErr && (
-                <div className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
-                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                  <span>{songErr}</span>
-                </div>
-              )}
-              {songNotice && (
-                <div className="flex items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
-                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>{songNotice}</span>
-                </div>
-              )}
-
-              <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed border-emerald-500/30 px-3 py-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span className="text-xs text-slate-300 truncate">
-                    {songFile ? songFile.name : 'Pick .mp3 or .m4a song...'}
-                  </span>
-                </div>
-                <input
-                  type="file"
-                  accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a"
-                  onChange={(e) => handleSongFilePick(e.target.files?.[0] || null)}
-                  className="text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/20 file:text-emerald-200 cursor-pointer"
-                />
+          {/* SECTION 1: SONGS */}
+          {activeTab === 'songs' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-lg font-semibold text-white">
+                  Songs ({userSongs.length})
+                </h3>
+                <span className="text-xs text-slate-400">
+                  {isOwnProfile ? 'Upload .mp3 or .m4a (No .wav)' : `Public songs by ${profile.username}`}
+                </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  maxLength={100}
-                  value={songTitle}
-                  onChange={(e) => setSongTitle(e.target.value)}
-                  placeholder="Song title"
-                  className="px-3 py-2 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
-                />
-                <input
-                  type="text"
-                  maxLength={80}
-                  value={songArtist}
-                  onChange={(e) => setSongArtist(e.target.value)}
-                  placeholder={`Artist (default: ${profile.username})`}
-                  className="px-3 py-2 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
-                />
-              </div>
+              {/* Upload Song to Profile Form (Own Profile only) */}
+              {isOwnProfile && !profile.isStarterDemo && (
+                <form
+                  onSubmit={handleUploadSubmit}
+                  className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-4 space-y-3"
+                >
+                  {songErr && (
+                    <div className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+                      <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                      <span>{songErr}</span>
+                    </div>
+                  )}
+                  {songNotice && (
+                    <div className="flex items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
+                      <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>{songNotice}</span>
+                    </div>
+                  )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/25 bg-[#0B1210] text-xs text-emerald-200 hover:border-emerald-400 cursor-pointer">
-                    <ImageIcon className="w-3.5 h-3.5" />
-                    <span>{songCoverURL ? 'Picture Added' : 'Add Song Picture'}</span>
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed border-emerald-500/30 px-3 py-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="text-xs text-slate-300 truncate">
+                        {songFile ? songFile.name : 'Pick .mp3 or .m4a song...'}
+                      </span>
+                    </div>
                     <input
                       type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      onChange={(e) => void handleSongCoverPick(e.target.files?.[0] || null)}
-                      className="hidden"
+                      accept=".mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a"
+                      onChange={(e) => handleSongFilePick(e.target.files?.[0] || null)}
+                      className="text-xs text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/20 file:text-emerald-200 cursor-pointer"
                     />
-                  </label>
-                  {songCoverURL && (
-                    <button
-                      type="button"
-                      onClick={() => setSongCoverURL(undefined)}
-                      className="text-xs text-slate-400 hover:text-red-300 cursor-pointer"
-                    >
-                      Remove
-                    </button>
-                  )}
-                </div>
+                  </div>
 
-                <div className="flex items-center gap-4 text-xs text-slate-300">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <input
-                      type="radio"
-                      name="profile_song_vis"
-                      checked={songVisibility === 'public'}
-                      onChange={() => setSongVisibility('public')}
-                      className="accent-emerald-400"
+                      type="text"
+                      maxLength={100}
+                      value={songTitle}
+                      onChange={(e) => setSongTitle(e.target.value)}
+                      placeholder="Song title"
+                      className="px-3 py-2 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
                     />
-                    <span>Public (Song Browser)</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
                     <input
-                      type="radio"
-                      name="profile_song_vis"
-                      checked={songVisibility === 'channel_only'}
-                      onChange={() => setSongVisibility('channel_only')}
-                      className="accent-emerald-400"
+                      type="text"
+                      maxLength={80}
+                      value={songArtist}
+                      onChange={(e) => setSongArtist(e.target.value)}
+                      placeholder={`Artist (default: ${profile.username})`}
+                      className="px-3 py-2 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
                     />
-                    <span>Private</span>
-                  </label>
-                </div>
+                  </div>
 
-                <button
-                  type="submit"
-                  disabled={uploadingSong || !songFile}
-                  className="px-4 py-1.5 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 disabled:opacity-50 cursor-pointer"
-                >
-                  {uploadingSong ? 'Uploading...' : 'Upload Song'}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Uploaded Songs List */}
-          {userSongs.length === 0 ? (
-            <p className="text-xs text-slate-400 py-3">
-              No songs uploaded yet.
-            </p>
-          ) : (
-            <div className="divide-y divide-emerald-500/10 max-h-60 overflow-y-auto">
-              {userSongs.map((track) => (
-                <div
-                  key={track.id}
-                  className="py-2.5 flex items-center justify-between gap-3 text-sm"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <SongCoverArt
-                      coverImageURL={track.coverImageURL}
-                      alt={track.title}
-                      className="w-9 h-9 rounded-md"
-                      iconClassName="w-4 h-4"
-                    />
-                    <div className="min-w-0">
-                      {onOpenSongMenu ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/25 bg-[#0B1210] text-xs text-emerald-200 hover:border-emerald-400 cursor-pointer">
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>{songCoverURL ? 'Picture Added' : 'Add Song Picture'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={(e) => void handleSongCoverPick(e.target.files?.[0] || null)}
+                          className="hidden"
+                        />
+                      </label>
+                      {songCoverURL && (
                         <button
                           type="button"
-                          onClick={() => onOpenSongMenu(track)}
-                          className="font-medium text-slate-100 hover:text-emerald-300 hover:underline truncate block text-left cursor-pointer"
+                          onClick={() => setSongCoverURL(undefined)}
+                          className="text-xs text-slate-400 hover:text-red-300 cursor-pointer"
                         >
-                          {track.title}
+                          Remove
                         </button>
-                      ) : (
-                        <div className="font-medium text-slate-100 truncate">
-                          {track.title}
-                        </div>
                       )}
-                      <div className="text-xs text-slate-400 font-mono tabular-nums">
-                        {formatDuration(track.durationSeconds)} · {track.playCount} streams ·{' '}
-                        {track.visibility === 'public' ? 'Public' : 'Private'}
+                    </div>
+
+                    <div className="flex items-center gap-4 text-xs text-slate-300">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="profile_song_vis"
+                          checked={songVisibility === 'public'}
+                          onChange={() => setSongVisibility('public')}
+                          className="accent-emerald-400"
+                        />
+                        <span>Public (Song Browser)</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="radio"
+                          name="profile_song_vis"
+                          checked={songVisibility === 'channel_only'}
+                          onChange={() => setSongVisibility('channel_only')}
+                          className="accent-emerald-400"
+                        />
+                        <span>Private</span>
+                      </label>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={uploadingSong || !songFile}
+                      className="px-4 py-1.5 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                    >
+                      {uploadingSong ? 'Uploading...' : 'Upload Song'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Uploaded Songs List */}
+              {userSongs.length === 0 ? (
+                <p className="text-xs text-slate-400 py-3">
+                  No songs uploaded yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-emerald-500/10 max-h-60 overflow-y-auto">
+                  {userSongs.map((track) => (
+                    <div
+                      key={track.id}
+                      className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <SongCoverArt
+                          coverImageURL={track.coverImageURL}
+                          alt={track.title}
+                          className="w-9 h-9 rounded-md"
+                          iconClassName="w-4 h-4"
+                        />
+                        <div className="min-w-0">
+                          {onOpenSongMenu ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenSongMenu(track)}
+                              className="font-medium text-slate-100 hover:text-emerald-300 hover:underline truncate block text-left cursor-pointer"
+                            >
+                              {track.title}
+                            </button>
+                          ) : (
+                            <div className="font-medium text-slate-100 truncate">
+                              {track.title}
+                            </div>
+                          )}
+                          <div className="text-xs text-slate-400 font-mono tabular-nums">
+                            {formatDuration(track.durationSeconds)} · {track.playCount} streams ·{' '}
+                            {track.visibility === 'public' ? 'Public' : 'Private'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onPlaySong(track)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-200 text-xs font-medium hover:bg-emerald-500/25 cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" />
+                          Play
+                        </button>
+
+                        {isOwnProfile && !track.isStarterDemo && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void onToggleSongVisibility(
+                                track,
+                                track.visibility === 'public' ? 'channel_only' : 'public'
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-500/25 text-xs text-slate-200 hover:border-emerald-400 cursor-pointer"
+                          >
+                            {track.visibility === 'public' ? (
+                              <>
+                                <Lock className="w-3 h-3" />
+                                Private
+                              </>
+                            ) : (
+                              <>
+                                <Globe className="w-3 h-3 text-emerald-400" />
+                                Make Public
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
                     </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onPlaySong(track)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-200 text-xs font-medium hover:bg-emerald-500/25 cursor-pointer"
-                    >
-                      <Play className="w-3 h-3" />
-                      Play
-                    </button>
-
-                    {isOwnProfile && !track.isStarterDemo && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void onToggleSongVisibility(
-                            track,
-                            track.visibility === 'public' ? 'channel_only' : 'public'
-                          )
-                        }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-500/25 text-xs text-slate-200 hover:border-emerald-400 cursor-pointer"
-                      >
-                        {track.visibility === 'public' ? (
-                          <>
-                            <Lock className="w-3 h-3" />
-                            Private
-                          </>
-                        ) : (
-                          <>
-                            <Globe className="w-3 h-3 text-emerald-400" />
-                            Make Public
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
+                  ))}
                 </div>
-              ))}
+              )}
+            </div>
+          )}
+
+          {/* SECTION 2: RADIO & PODCASTS */}
+          {activeTab === 'radio_podcasts' && (
+            <div className="space-y-5">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-base font-semibold text-white">
+                    Radio Channels ({userChannels.length})
+                  </h3>
+                  <span className="text-xs text-slate-400">24/7 Synchronized Stations</span>
+                </div>
+
+                {userChannels.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-2">
+                    No radio channels created yet.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-emerald-500/10 max-h-56 overflow-y-auto">
+                    {userChannels.map((ch) => {
+                      const isFav = favoriteChannelIds.has(ch.id);
+                      return (
+                        <div
+                          key={ch.id}
+                          className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <ChannelShieldCover
+                              coverType={ch.coverType}
+                              coverImageURL={ch.coverImageURL}
+                              alt={ch.name}
+                              className="w-10 h-10 rounded-md"
+                            />
+                            <div className="min-w-0">
+                              {onOpenChannelMenu ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenChannelMenu(ch)}
+                                  className="font-medium text-slate-100 hover:text-emerald-300 hover:underline truncate block text-left cursor-pointer"
+                                >
+                                  {ch.name}
+                                </button>
+                              ) : (
+                                <div className="font-medium text-slate-100 truncate">{ch.name}</div>
+                              )}
+                              <div className="text-xs text-slate-400 font-mono tabular-nums flex items-center gap-2">
+                                <span>{ch.frequency}</span>
+                                <span aria-hidden="true">·</span>
+                                <span>{ch.genre}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1">
+                                  <Headphones className="w-3 h-3 text-emerald-400" />
+                                  {ch.activeListeners}
+                                </span>
+                                <span aria-hidden="true">·</span>
+                                <span>{ch.totalPlays.toLocaleString()} plays</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onToggleFavoriteChannel(ch)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs cursor-pointer ${
+                                isFav
+                                  ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                                  : 'border-emerald-500/25 text-slate-300 hover:border-emerald-400'
+                              }`}
+                            >
+                              <Heart className={`w-3 h-3 ${isFav ? 'fill-emerald-400 text-emerald-400' : ''}`} />
+                              <span>{isFav ? 'Following' : 'Follow'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onTuneInChannel(ch)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md rds-emerald-material text-slate-950 text-xs font-semibold cursor-pointer"
+                            >
+                              <Play className="w-3 h-3" />
+                              Tune In
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-3 pt-3 border-t border-emerald-500/15">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-base font-semibold text-white">
+                    Podcasts ({userPodcasts.length})
+                  </h3>
+                  <span className="text-xs text-slate-400">Full Podcast publishing coming soon</span>
+                </div>
+
+                {userPodcasts.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-1">
+                    No podcasts published yet. Creator podcast uploads are coming soon.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-emerald-500/10 max-h-44 overflow-y-auto">
+                    {userPodcasts.map((pod) => (
+                      <div
+                        key={pod.id}
+                        className="py-2.5 flex items-center justify-between gap-3 text-sm"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-md rds-emerald-material text-slate-950 flex items-center justify-center shrink-0">
+                            <Mic className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-medium text-slate-100 truncate">{pod.title}</div>
+                            <div className="text-xs text-slate-400 font-mono tabular-nums">
+                              {pod.category} · {formatDuration(pod.durationSeconds)} · {pod.plays.toLocaleString()} plays
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onPlayPodcast(pod)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md rds-emerald-material text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
+                        >
+                          <Play className="w-3 h-3" />
+                          Play
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* SECTION 3: ADS (soon) */}
+          {activeTab === 'ads' && (
+            <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-6 text-center space-y-2.5">
+              <div className="w-10 h-10 rounded-xl rds-emerald-material text-slate-950 flex items-center justify-center mx-auto">
+                <Megaphone className="w-5 h-5" />
+              </div>
+              <h3 className="font-display text-lg font-semibold text-white">
+                Creator ADS &amp; AD MENU (Coming Soon)
+              </h3>
+              <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+                Publish public audio sponsor spots on your profile for radio channels to pick inside their AD MENU. Right now, scheduled AD BREAK blocks automatically skip on air.
+              </p>
             </div>
           )}
         </div>

@@ -1,7 +1,9 @@
 const DB_NAME = 'rds_audio_vault_v1';
 const STORE_NAME = 'audio_blobs';
-export const MAX_FIRESTORE_AUDIO_BYTES = 2_400_000; // ~2.4 MB binary (~3.2 MB base64 across chunks)
-const CHUNK_CHAR_SIZE = 420_000;
+export const MAX_FIRESTORE_AUDIO_BYTES = 65 * 1024 * 1024; // 65 MB raw .mp3 / .m4a
+export const MAX_FIRESTORE_CHUNKS = 150;
+// Multiple of 4 so each chunk can be decoded cleanly without padding misalignment
+const CHUNK_CHAR_SIZE = 700_000;
 
 function openAudioDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -63,29 +65,54 @@ export async function deleteLocalAudioBlob(trackId: string): Promise<void> {
   }
 }
 
-export async function fileToBase64Chunks(file: File): Promise<string[]> {
-  const arrayBuffer = await file.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
-  let binary = '';
-  const step = 0x8000;
-  for (let i = 0; i < bytes.length; i += step) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+export function fileToBase64Chunks(file: File): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read audio file bytes.'));
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      if (commaIdx === -1) {
+        reject(new Error('Invalid audio encoding output.'));
+        return;
+      }
+      const fullBase64 = result.slice(commaIdx + 1);
+      if (!fullBase64) {
+        reject(new Error('Audio file appears empty.'));
+        return;
+      }
+      const chunks: string[] = [];
+      for (let i = 0; i < fullBase64.length; i += CHUNK_CHAR_SIZE) {
+        chunks.push(fullBase64.slice(i, i + CHUNK_CHAR_SIZE));
+      }
+      resolve(chunks);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export function base64ChunksToBlob(chunks: string[], mimeType: string): Blob {
+  const parts: BlobPart[] = [];
+  let carry = '';
+  for (let idx = 0; idx < chunks.length; idx++) {
+    const combined = carry + chunks[idx];
+    const isLast = idx === chunks.length - 1;
+    const alignedLen = isLast ? combined.length : combined.length - (combined.length % 4);
+    const slice = combined.slice(0, alignedLen);
+    carry = isLast ? '' : combined.slice(alignedLen);
+
+    if (!slice) continue;
+    const binary = atob(slice);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    parts.push(bytes);
   }
-  const fullBase64 = btoa(binary);
-  const chunks: string[] = [];
-  for (let i = 0; i < fullBase64.length; i += CHUNK_CHAR_SIZE) {
-    chunks.push(fullBase64.slice(i, i + CHUNK_CHAR_SIZE));
-  }
-  return chunks;
+  return new Blob(parts, { type: mimeType || 'audio/mpeg' });
 }
 
 export function base64ChunksToBlobUrl(chunks: string[], mimeType: string): string {
-  const fullBase64 = chunks.join('');
-  const binary = atob(fullBase64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  const blob = new Blob([bytes], { type: mimeType || 'audio/mpeg' });
+  const blob = base64ChunksToBlob(chunks, mimeType);
   return URL.createObjectURL(blob);
 }

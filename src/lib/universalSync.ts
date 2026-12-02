@@ -86,7 +86,7 @@ export function buildUnrolledSchedule(
         if (!hasSongs) continue;
         const track = pickRandomTrack(sortedSongs, lastSongId, rand);
         lastSongId = track.id;
-        const dur = Math.max(15, Math.round(track.durationSeconds || 120));
+        const dur = Math.max(1, Math.ceil(track.durationSeconds || 120));
         slots.push({
           slotIndex: slots.length,
           patternIndex: pIdx,
@@ -102,7 +102,7 @@ export function buildUnrolledSchedule(
         if (!hasTalks) continue;
         const track = pickRandomTrack(sortedTalks, lastTalkId, rand);
         lastTalkId = track.id;
-        const dur = Math.max(15, Math.round(track.durationSeconds || 90));
+        const dur = Math.max(1, Math.ceil(track.durationSeconds || 90));
         slots.push({
           slotIndex: slots.length,
           patternIndex: pIdx,
@@ -124,7 +124,7 @@ export function buildUnrolledSchedule(
     const fallbackKind: 'song' | 'talk' = hasSongs ? 'song' : 'talk';
     for (let i = 0; i < fallbackTracks.length; i++) {
       const track = fallbackTracks[i];
-      const dur = Math.max(15, Math.round(track.durationSeconds || 120));
+      const dur = Math.max(1, Math.ceil(track.durationSeconds || 120));
       slots.push({
         slotIndex: i,
         patternIndex: 0,
