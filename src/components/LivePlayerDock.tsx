@@ -1,9 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  FastForward,
   Pause,
   Play,
   Radio,
+  Rewind,
+  SkipForward,
+  Sparkles,
   Square,
   Volume2,
   VolumeX,
@@ -11,6 +15,7 @@ import {
 import {
   isSilentUnlockUri,
   registerSharedAudioElement,
+  resumeSharedAudioContext,
   unlockAudioOnGesture,
 } from '../lib/audioUnlock';
 import { formatDuration } from '../lib/cooldowns';
@@ -23,6 +28,7 @@ export interface ActivePlayback {
   channel?: RadioChannel;
   track?: AudioTrack;
   syncState?: UniversalSyncState;
+  isPlayingIntro?: boolean;
   audioUrl: string | null;
   synthPresetId: string | null;
   revokeOnCleanup: boolean;
@@ -35,6 +41,7 @@ interface LivePlayerDockProps {
   isPlaying: boolean;
   onTogglePlayPause: () => void;
   onStop: () => void;
+  onSkipIntro?: () => void;
   onTrackEnded?: () => void;
   onOpenChannelMenu?: (channel: RadioChannel) => void;
   onOpenTrackMenu?: (track: AudioTrack) => void;
@@ -46,6 +53,7 @@ export function LivePlayerDock({
   isPlaying,
   onTogglePlayPause,
   onStop,
+  onSkipIntro,
   onTrackEnded,
   onOpenChannelMenu,
   onOpenTrackMenu,
@@ -55,17 +63,19 @@ export function LivePlayerDock({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const latestOffsetRef = useRef<number>(0);
   latestOffsetRef.current =
-    playback?.mode === 'channel' && playback.syncState
+    playback?.mode === 'channel' && !playback.isPlayingIntro && playback.syncState
       ? playback.syncState.offsetSeconds
       : 0;
   const [volume, setVolume] = useState(0.75);
   const [muted, setMuted] = useState(false);
   const [trackPos, setTrackPos] = useState(0);
   const [trackDur, setTrackDur] = useState(0);
+  const [scrubbingPos, setScrubbingPos] = useState<number | null>(null);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
 
   const attemptAudioPlay = (audio: HTMLAudioElement) => {
+    resumeSharedAudioContext();
     void audio
       .play()
       .then(() => {
@@ -91,6 +101,38 @@ export function LivePlayerDock({
     synthPlayer.setVolume(volume, muted);
   }, [volume, muted]);
 
+  // Reset timeline scrubber when active track/episode switches
+  useEffect(() => {
+    setTrackPos(0);
+    setScrubbingPos(null);
+  }, [playback?.track?.id, playback?.isPlayingIntro, playback?.channel?.id]);
+
+  // Advance timer for procedural synth tracks/episodes (e.g. demo podcasts) when playing
+  useEffect(() => {
+    if (
+      !isPlaying ||
+      !playback ||
+      playback.mode !== 'track' ||
+      playback.audioUrl ||
+      !playback.synthPresetId ||
+      playback.isLoading
+    ) {
+      return;
+    }
+    const maxDur = playback.track?.durationSeconds || 120;
+    const id = window.setInterval(() => {
+      setTrackPos((prev) => {
+        const next = prev + 0.5;
+        if (next >= maxDur) {
+          onTrackEnded?.();
+          return 0;
+        }
+        return next;
+      });
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [isPlaying, playback?.mode, playback?.audioUrl, playback?.synthPresetId, playback?.isLoading, playback?.track?.id]);
+
   // Revoke previous blob URL only when audioUrl actually changes or unmounts
   useEffect(() => {
     const urlToRevoke = playback?.revokeOnCleanup && playback.audioUrl ? playback.audioUrl : null;
@@ -102,7 +144,9 @@ export function LivePlayerDock({
   }, [playback?.audioUrl, playback?.revokeOnCleanup]);
 
   // Handle switching audio source (URL vs procedural synth)
-  const slotKey = playback?.syncState?.currentSlot
+  const slotKey = playback?.isPlayingIntro
+    ? `intro_${playback.channel?.id}_${playback.channel?.introId}`
+    : playback?.syncState?.currentSlot
     ? `${playback.syncState.currentSlot.slotIndex}_${playback.syncState.currentSlot.track.id}`
     : '';
 
@@ -113,6 +157,7 @@ export function LivePlayerDock({
       setAudioError(null);
       setTrackPos(0);
       setTrackDur(0);
+      setScrubbingPos(null);
       if (audio) {
         audio.pause();
         audio.removeAttribute('src');
@@ -141,12 +186,13 @@ export function LivePlayerDock({
         const liveOffset = latestOffsetRef.current;
         if (
           playback.mode === 'channel' &&
+          !playback.isPlayingIntro &&
           liveOffset > 0 &&
           Number.isFinite(audio.duration) &&
           liveOffset < audio.duration - 0.5
         ) {
           audio.currentTime = liveOffset;
-        } else if (playback.mode === 'channel' && audio.ended) {
+        } else if (playback.mode === 'channel' && !playback.isPlayingIntro && audio.ended) {
           audio.currentTime = liveOffset;
         }
         if (isPlaying) {
@@ -178,9 +224,9 @@ export function LivePlayerDock({
         synthPlayer.stop();
       }
     }
-  }, [playback?.audioUrl, playback?.synthPresetId, playback?.isLoading, playback?.mode, slotKey]);
+  }, [playback?.audioUrl, playback?.synthPresetId, playback?.isLoading, playback?.mode, playback?.isPlayingIntro, slotKey]);
 
-  // Play / Pause toggle reaction (resumes at exact live universal sync position)
+  // Play / Pause toggle reaction (resumes at exact live universal sync position for channels)
   useEffect(() => {
     if (!playback || playback.isLoading) return;
     const audio = audioRef.current;
@@ -189,6 +235,7 @@ export function LivePlayerDock({
         const liveOffset = latestOffsetRef.current;
         if (
           playback.mode === 'channel' &&
+          !playback.isPlayingIntro &&
           Number.isFinite(audio.duration) &&
           liveOffset < audio.duration - 0.5
         ) {
@@ -203,17 +250,21 @@ export function LivePlayerDock({
       }
     } else if (playback.synthPresetId) {
       if (isPlaying) {
-        synthPlayer.start(playback.synthPresetId, latestOffsetRef.current);
+        synthPlayer.start(
+          playback.synthPresetId,
+          playback.mode === 'track' ? trackPos : latestOffsetRef.current
+        );
       } else {
         synthPlayer.stop();
       }
     }
   }, [isPlaying]);
 
-  // Keep native <audio> drift synced in 24/7 Universal Sync mode without cutting off ends
+  // Keep native <audio> drift synced in 24/7 Universal Sync mode without interrupting Radio Intros
   useEffect(() => {
     if (
       playback?.mode === 'channel' &&
+      !playback.isPlayingIntro &&
       playback.syncState &&
       playback.audioUrl &&
       audioRef.current &&
@@ -234,7 +285,7 @@ export function LivePlayerDock({
         }
       }
     }
-  }, [playback?.syncState?.offsetSeconds, isPlaying, autoplayBlocked]);
+  }, [playback?.syncState?.offsetSeconds, playback?.isPlayingIntro, isPlaying, autoplayBlocked]);
 
   // Real-time spectrum visualizer bar drawing
   const activelyHearing = isPlaying && !autoplayBlocked && !playback?.isLoading;
@@ -277,12 +328,15 @@ export function LivePlayerDock({
   }, [activelyHearing]);
 
   const isChannelMode = Boolean(playback && playback.mode === 'channel' && playback.channel);
-  const currentSlotKind = isChannelMode ? playback?.syncState?.currentSlot?.kind : undefined;
+  const isPlayingIntro = Boolean(isChannelMode && playback?.isPlayingIntro);
+  const currentSlotKind =
+    isChannelMode && !isPlayingIntro ? playback?.syncState?.currentSlot?.kind : undefined;
   const activeTrack = playback
     ? isChannelMode
       ? playback.syncState?.currentSlot?.track
       : playback.track
     : undefined;
+  const isPodcastMode = Boolean(!isChannelMode && activeTrack?.channelId === 'podcast');
 
   // Always mount the shared <audio> element so Chrome gesture unlock works synchronously on first click
   const sharedAudioElement = (
@@ -298,6 +352,7 @@ export function LivePlayerDock({
         const realDur = e.currentTarget.duration;
         setTrackDur(Number.isFinite(realDur) ? realDur : 0);
         if (
+          !isPlayingIntro &&
           activeTrack &&
           onActualDurationDetected &&
           Number.isFinite(realDur) &&
@@ -309,11 +364,17 @@ export function LivePlayerDock({
       }}
       onTimeUpdate={(e) => {
         if (isSilentUnlockUri(e.currentTarget.getAttribute('src'))) return;
-        setTrackPos(e.currentTarget.currentTime);
+        if (scrubbingPos === null) {
+          setTrackPos(e.currentTarget.currentTime);
+        }
         setTrackDur(e.currentTarget.duration || 0);
       }}
       onError={(e) => {
         if (isSilentUnlockUri(e.currentTarget.getAttribute('src'))) return;
+        if (playback?.isPlayingIntro && onSkipIntro) {
+          onSkipIntro();
+          return;
+        }
         if (playback?.audioUrl) {
           setAudioError('Audio decoder error for this track.');
         }
@@ -329,17 +390,35 @@ export function LivePlayerDock({
     return sharedAudioElement;
   }
 
-  const displayOffset = isChannelMode
+  const displayOffset = isPlayingIntro
+    ? trackPos
+    : isChannelMode
     ? playback.syncState?.offsetSeconds ?? 0
+    : scrubbingPos !== null
+    ? scrubbingPos
     : trackPos;
-  const displayDuration = isChannelMode
+  const displayDuration = isPlayingIntro
+    ? trackDur || (playback.channel?.introDurationSeconds || 15)
+    : isChannelMode
     ? playback.syncState?.durationSeconds ?? (activeTrack?.durationSeconds || 120)
     : trackDur || (activeTrack?.durationSeconds || 120);
 
+  const safeMaxDuration = Math.max(1, displayDuration);
   const progressPct =
     displayDuration > 0 ? Math.min(100, (displayOffset / displayDuration) * 100) : 0;
 
   const visibleError = playback.playbackError || audioError;
+
+  const seekPodcastTo = (nextSeconds: number) => {
+    if (!isPodcastMode || playback.isLoading) return;
+    const clamped = Math.max(0, Math.min(safeMaxDuration, nextSeconds));
+    setTrackPos(clamped);
+    if (playback.audioUrl && audioRef.current) {
+      audioRef.current.currentTime = clamped;
+    } else if (playback.synthPresetId && isPlaying) {
+      synthPlayer.start(playback.synthPresetId, clamped);
+    }
+  };
 
   const handlePrimaryPlayClick = () => {
     unlockAudioOnGesture();
@@ -347,6 +426,7 @@ export function LivePlayerDock({
       const liveOffset = latestOffsetRef.current;
       if (
         playback.mode === 'channel' &&
+        !playback.isPlayingIntro &&
         Number.isFinite(audioRef.current.duration) &&
         liveOffset < audioRef.current.duration - 0.5
       ) {
@@ -369,10 +449,76 @@ export function LivePlayerDock({
       {/* Slim top sync progress bar */}
       <div className="h-1 w-full bg-emerald-950/80">
         <div
-          className="h-full bg-emerald-400 transition-[width] duration-300"
+          className="h-full bg-emerald-400 transition-[width] duration-150"
           style={{ width: `${progressPct}%` }}
         />
       </div>
+
+      {/* Podcast Episode Interactive Timeline Scrubber */}
+      {isPodcastMode && !playback.isLoading && (
+        <div className="border-b border-emerald-500/15 bg-[#09120F]/90 px-4 sm:px-6 py-1.5">
+          <div className="max-w-[1280px] mx-auto flex items-center gap-2.5 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => seekPodcastTo(displayOffset - 15)}
+              title="Rewind 15 seconds"
+              aria-label="Rewind 15 seconds"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0E1915] border border-emerald-500/25 text-[11px] font-mono text-emerald-200 hover:border-emerald-400 cursor-pointer shrink-0"
+            >
+              <Rewind className="w-3 h-3" />
+              -15s
+            </button>
+
+            <span className="text-[11px] font-mono tabular-nums text-emerald-300 w-10 text-right shrink-0">
+              {formatDuration(displayOffset)}
+            </span>
+
+            <input
+              type="range"
+              min={0}
+              max={safeMaxDuration}
+              step={0.5}
+              value={Math.min(displayOffset, safeMaxDuration)}
+              aria-label="Podcast episode timeline"
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                setScrubbingPos(val);
+              }}
+              onMouseUp={(e) => {
+                const val = Number(e.currentTarget.value);
+                setScrubbingPos(null);
+                seekPodcastTo(val);
+              }}
+              onTouchEnd={(e) => {
+                const val = Number(e.currentTarget.value);
+                setScrubbingPos(null);
+                seekPodcastTo(val);
+              }}
+              onKeyUp={(e) => {
+                const val = Number(e.currentTarget.value);
+                setScrubbingPos(null);
+                seekPodcastTo(val);
+              }}
+              className="flex-1 h-1.5 accent-emerald-400 cursor-pointer"
+            />
+
+            <span className="text-[11px] font-mono tabular-nums text-slate-400 w-10 shrink-0">
+              {formatDuration(displayDuration)}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => seekPodcastTo(displayOffset + 15)}
+              title="Forward 15 seconds"
+              aria-label="Forward 15 seconds"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0E1915] border border-emerald-500/25 text-[11px] font-mono text-emerald-200 hover:border-emerald-400 cursor-pointer shrink-0"
+            >
+              +15s
+              <FastForward className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-4">
         {/* Left: Active Channel / Track Info */}
@@ -400,7 +546,18 @@ export function LivePlayerDock({
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100 truncate">
               {playback.isLoading ? (
-                <span className="truncate">Loading synced broadcast audio...</span>
+                <span className="truncate">
+                  {isPlayingIntro
+                    ? `Loading ${playback.channel?.name || 'Radio'} Intro...`
+                    : 'Loading synced broadcast audio...'}
+                </span>
+              ) : isPlayingIntro && playback.channel ? (
+                <span className="inline-flex items-center gap-1.5 text-emerald-300 truncate">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    Radio Intro · {playback.channel.introTitle || playback.channel.name}
+                  </span>
+                </span>
               ) : currentSlotKind === 'talk' ? (
                 <span className="truncate">Talk Break</span>
               ) : currentSlotKind === 'ad' && activeTrack ? (
@@ -457,7 +614,9 @@ export function LivePlayerDock({
                   <span className="font-mono tabular-nums">{playback.channel.frequency}</span>
                   <span aria-hidden="true" className="hidden sm:inline">·</span>
                   <span className="hidden sm:inline font-mono tabular-nums">
-                    {playback.syncState?.isEmpty
+                    {isPlayingIntro
+                      ? 'Joining 24/7 live broadcast next...'
+                      : playback.syncState?.isEmpty
                       ? 'Waiting for active songs or talk parts'
                       : currentSlotKind === 'talk'
                       ? `${formatDuration(playback.syncState?.remainingSeconds ?? 0)} left`
@@ -483,8 +642,19 @@ export function LivePlayerDock({
           </div>
         </div>
 
-        {/* Center: Play/Pause, Tap-to-Start if Chrome blocked autoplay, Stop, Live Spectrum & Time */}
+        {/* Center: Play/Pause, Skip Intro, Tap-to-Start if Chrome blocked autoplay, Stop, Live Spectrum & Time */}
         <div className="flex items-center gap-2.5 sm:gap-4 shrink-0">
+          {isPlayingIntro && onSkipIntro && (
+            <button
+              type="button"
+              onClick={onSkipIntro}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-500/35 bg-[#0D1512] text-emerald-200 hover:border-emerald-400 text-xs font-semibold whitespace-nowrap cursor-pointer"
+            >
+              <SkipForward className="w-3.5 h-3.5" />
+              Skip Intro
+            </button>
+          )}
+
           {autoplayBlocked && (
             <button
               type="button"
@@ -532,7 +702,7 @@ export function LivePlayerDock({
 
         {/* Right: Next Up + Volume */}
         <div className="hidden lg:flex items-center gap-4 min-w-[210px] justify-end">
-          {isChannelMode && playback.syncState?.nextSlot && (
+          {isChannelMode && playback.syncState?.nextSlot && !isPlayingIntro && (
             <div className="text-right max-w-[140px]">
               <div className="text-[11px] text-slate-400">Next Up</div>
               <div className="text-xs text-slate-200 truncate">

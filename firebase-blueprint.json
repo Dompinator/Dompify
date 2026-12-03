@@ -205,6 +205,31 @@
         "talkCount": {
           "type": "integer"
         },
+        "introEnabled": {
+          "type": "boolean"
+        },
+        "introId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "introTitle": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "introFileName": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "introMimeType": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "introDurationSeconds": {
+          "type": "number"
+        },
+        "introChunkCount": {
+          "type": "integer"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -282,6 +307,9 @@
         },
         "totalPlays": {
           "type": "integer"
+        },
+        "recentPlaysByDay": {
+          "type": "object"
         },
         "createdAt": {
           "type": "string",
@@ -439,6 +467,43 @@
         }
       },
       "required": ["podcastId", "episodeId", "ownerId", "isReadablePublic", "index", "dataBase64"]
+    },
+    "IntroChunk": {
+      "title": "IntroChunk",
+      "description": "Chunked base64 audio payload for a radio channel's join intro jingle",
+      "type": "object",
+      "properties": {
+        "introId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isReadablePublic": {
+          "type": "boolean"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800000
+        }
+      },
+      "required": ["introId", "channelId", "ownerId", "isReadablePublic", "index", "dataBase64"]
     },
     "LiveChatMessage": {
       "title": "LiveChatMessage",
@@ -999,6 +1064,10 @@
     "/channels/{channelId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/LiveChatMessage" },
       "description": "Real-time LIVE Chat messages for a radio channel"
+    },
+    "/channels/{channelId}/introChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/IntroChunk" },
+      "description": "Chunked base64 audio payloads for a radio channel intro"
     },
     "/podcasts/{podcastId}": {
       "schema": { "$ref": "#/entities/Podcast" },

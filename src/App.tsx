@@ -20,6 +20,7 @@ import {
   deleteAudioAd,
   deleteAudioTrack,
   deleteChannelChatMessage,
+  deleteChannelIntro,
   deletePodcastEpisode,
   deletePodcastShow,
   deleteRadioChannel,
@@ -40,8 +41,10 @@ import {
   removePlaylistItemFromChannel,
   resetAllPlaysAndStreams,
   resolveAdAudioSource,
+  resolveChannelIntroAudioSource,
   resolvePodcastEpisodeAudioSource,
   resolveTrackAudioSource,
+  saveChannelIntro,
   saveLocalFavoriteChannelIds,
   sendChannelChatMessage,
   sendUserWarning,
@@ -65,6 +68,7 @@ import {
   subscribeUserSongs,
   toggleAdActive,
   toggleChannelAdsActive,
+  toggleChannelIntroEnabled,
   togglePlaylistItemActive,
   toggleTrackVisibility,
   unbanUserAccount,
@@ -545,11 +549,27 @@ function RDSAppContent() {
     );
 
     const nextTrack = nextSync.currentSlot?.track || null;
+    if (playback.isPlayingIntro) {
+      setPlayback((prev) =>
+        prev && prev.mode === 'channel' && prev.isPlayingIntro
+          ? { ...prev, channel: ch, syncState: nextSync }
+          : prev
+      );
+      return;
+    }
+
     if (nextTrack && nextTrack.id !== lastLoadedTrackIdRef.current) {
       lastLoadedTrackIdRef.current = nextTrack.id;
       setPlayback((prev) =>
         prev
-          ? { ...prev, channel: ch, syncState: nextSync, isLoading: true, playbackError: null }
+          ? {
+              ...prev,
+              channel: ch,
+              syncState: nextSync,
+              isPlayingIntro: false,
+              isLoading: true,
+              playbackError: null,
+            }
           : null
       );
 
@@ -569,11 +589,19 @@ function RDSAppContent() {
       void audioPromise
         .then((src) => {
           setPlayback((prev) => {
-            if (!prev || prev.mode !== 'channel' || prev.channel?.id !== ch.id) return prev;
+            if (
+              !prev ||
+              prev.mode !== 'channel' ||
+              prev.channel?.id !== ch.id ||
+              prev.isPlayingIntro
+            ) {
+              return prev;
+            }
             return {
               ...prev,
               channel: ch,
               syncState: nextSync,
+              isPlayingIntro: false,
               audioUrl: src.kind === 'url' ? src.url : null,
               synthPresetId: src.kind === 'synth' ? src.presetId : null,
               revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
@@ -609,6 +637,7 @@ function RDSAppContent() {
     nowMs,
     playback?.mode,
     playback?.channel?.id,
+    playback?.isPlayingIntro,
     publicChannels,
     myChannels,
     channelPlaylists,
@@ -646,6 +675,87 @@ function RDSAppContent() {
     await signOut(auth);
     setViewingProfile(null);
     setActiveSection('discover');
+  };
+
+  const handleFinishChannelIntro = (expectedChannelId?: string) => {
+    lastLoadedTrackIdRef.current = null;
+    setPlayback((prev) => {
+      if (!prev || prev.mode !== 'channel') return prev;
+      if (expectedChannelId && prev.channel?.id !== expectedChannelId) return prev;
+      return {
+        ...prev,
+        isPlayingIntro: false,
+        audioUrl: null,
+        synthPresetId: null,
+        revokeOnCleanup: false,
+        isLoading: Boolean(prev.syncState?.currentSlot),
+        playbackError: null,
+      };
+    });
+  };
+
+  const handlePreviewChannelIntro = async (channel: RadioChannel) => {
+    unlockAudioOnGesture();
+    if (!channel.introId || (channel.introChunkCount || 0) <= 0) return;
+
+    if (activeChannelRef.current) {
+      void leaveChannelPresence(activeChannelRef.current, user);
+      activeChannelRef.current = null;
+    }
+    lastLoadedTrackIdRef.current = channel.introId;
+
+    const previewTrack: AudioTrack = {
+      id: channel.introId,
+      ownerId: channel.ownerId,
+      ownerName: channel.ownerName,
+      channelId: channel.id,
+      channelName: channel.name,
+      channelIsPublic: channel.isPublic,
+      kind: 'talk',
+      title: `Intro: ${channel.introTitle || channel.name}`,
+      artistOrHost: channel.name,
+      fileName: channel.introFileName || 'intro.mp3',
+      mimeType: channel.introMimeType || 'audio/mpeg',
+      fileSizeBytes: 0,
+      durationSeconds: channel.introDurationSeconds || 10,
+      visibility: 'channel_only',
+      storageMode: 'firestore_chunks',
+      chunkCount: channel.introChunkCount || 1,
+      coverImageURL: channel.coverImageURL,
+      playCount: 0,
+      createdAtMs: channel.updatedAtMs,
+      updatedAtMs: channel.updatedAtMs,
+    };
+
+    setPlayback({
+      mode: 'track',
+      track: previewTrack,
+      audioUrl: null,
+      synthPresetId: null,
+      revokeOnCleanup: false,
+      isLoading: true,
+      playbackError: null,
+    });
+    setIsPlaying(true);
+
+    try {
+      const src = await resolveChannelIntroAudioSource(channel);
+      setPlayback((prev) => {
+        if (!prev || prev.mode !== 'track' || prev.track?.id !== previewTrack.id) return prev;
+        return {
+          ...prev,
+          audioUrl: src.url,
+          synthPresetId: null,
+          revokeOnCleanup: src.revoke,
+          isLoading: false,
+          playbackError: null,
+        };
+      });
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Unable to preview Radio Intro.');
+      setIsPlaying(false);
+      setPlayback(null);
+    }
   };
 
   const handleTuneIn = async (channel: RadioChannel) => {
@@ -687,17 +797,52 @@ function RDSAppContent() {
       channelAdsPool
     );
 
+    const hasActiveIntro = Boolean(
+      channel.introEnabled &&
+        channel.introId &&
+        (channel.introChunkCount || 0) > 0 &&
+        !channel.isStarterDemo
+    );
+
     setPlayback({
       mode: 'channel',
       channel,
       syncState: sync,
+      isPlayingIntro: hasActiveIntro,
       audioUrl: null,
       synthPresetId: null,
       revokeOnCleanup: false,
-      isLoading: Boolean(sync.currentSlot),
+      isLoading: hasActiveIntro || Boolean(sync.currentSlot),
       playbackError: null,
     });
     setIsPlaying(true);
+
+    if (hasActiveIntro) {
+      void resolveChannelIntroAudioSource(channel)
+        .then((src) => {
+          setPlayback((prev) => {
+            if (
+              !prev ||
+              prev.mode !== 'channel' ||
+              prev.channel?.id !== channel.id ||
+              !prev.isPlayingIntro
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              audioUrl: src.url,
+              synthPresetId: null,
+              revokeOnCleanup: src.revoke,
+              isLoading: false,
+              playbackError: null,
+            };
+          });
+        })
+        .catch(() => {
+          handleFinishChannelIntro(channel.id);
+        });
+    }
 
     const playRes = await recordChannelPlayWithCooldown(channel);
     if (playRes.isSelfOwned) {
@@ -1158,6 +1303,7 @@ function RDSAppContent() {
             publicSongs={publicSongs}
             users={allUsers}
             channels={publicChannels}
+            podcasts={podcasts}
             trueListenersByChannelId={trueListenersByChannelId}
             activeChannelId={playback?.mode === 'channel' ? playback.channel?.id || null : null}
             activeTrackId={playback?.mode === 'track' ? playback.track?.id || null : null}
@@ -1167,6 +1313,7 @@ function RDSAppContent() {
             onOpenUserProfile={(u) => setViewingProfile(u)}
             onTuneIn={(ch) => void handleTuneIn(ch)}
             onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
+            onOpenPodcast={(pod) => setActivePodcastDetail(pod)}
           />
         )}
 
@@ -1265,6 +1412,7 @@ function RDSAppContent() {
             onBack={() => setSelectedDashboardChannelId(null)}
             onTuneIn={(ch) => void handleTuneIn(ch)}
             onPreviewTrack={(t) => void handlePlaySong(t)}
+            onPreviewIntro={() => void handlePreviewChannelIntro(dashboardChannel)}
             onPlayAd={(ad) => void handlePlayAd(ad)}
             onOpenTrackMenu={(t) => setActiveSongMenu(t)}
             onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
@@ -1282,6 +1430,18 @@ function RDSAppContent() {
                 orderIdx,
                 coverImageURL
               );
+            }}
+            onSaveIntro={async (file, title) => {
+              await saveChannelIntro(user, dashboardChannel, file, title);
+              showNotice(`Saved Radio Intro for ${dashboardChannel.name}.`);
+            }}
+            onToggleIntroEnabled={async (enabled) => {
+              await toggleChannelIntroEnabled(dashboardChannel, enabled);
+              showNotice(enabled ? 'Radio Intro enabled.' : 'Radio Intro paused.');
+            }}
+            onDeleteIntro={async () => {
+              await deleteChannelIntro(dashboardChannel);
+              showNotice(`Removed Radio Intro from ${dashboardChannel.name}.`);
             }}
             onToggleTrackVisibility={async (track, nextVis) => {
               await toggleTrackVisibility(track, nextVis);
@@ -1328,6 +1488,8 @@ function RDSAppContent() {
           trueListenerCount={
             trueListenersByChannelId[playback.channel.id] ?? playback.channel.activeListeners
           }
+          isAudioPlaying={Boolean(isPlaying && !playback.isLoading && !playback.playbackError)}
+          isPlayingIntro={Boolean(playback.isPlayingIntro)}
           isSignedIn={Boolean(user)}
           currentUserId={user?.uid || null}
           profile={profile}
@@ -1357,8 +1519,11 @@ function RDSAppContent() {
         isPlaying={isPlaying}
         onTogglePlayPause={() => setIsPlaying((p) => !p)}
         onStop={() => void handleStopPlayback()}
+        onSkipIntro={() => handleFinishChannelIntro()}
         onTrackEnded={() => {
-          if (playback?.mode === 'track') {
+          if (playback?.mode === 'channel' && playback.isPlayingIntro) {
+            handleFinishChannelIntro(playback.channel?.id);
+          } else if (playback?.mode === 'track') {
             setIsPlaying(false);
           }
         }}

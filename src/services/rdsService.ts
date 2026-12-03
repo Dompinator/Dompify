@@ -443,6 +443,15 @@ function mapChannelDoc(id: string, d: Record<string, unknown>): RadioChannel {
     totalPlays: Number(d.totalPlays || 0),
     songCount: Number(d.songCount || 0),
     talkCount: Number(d.talkCount || 0),
+    introEnabled: Boolean(d.introEnabled),
+    introId: d.introId ? String(d.introId) : undefined,
+    introTitle: d.introTitle ? String(d.introTitle) : undefined,
+    introFileName: d.introFileName ? String(d.introFileName) : undefined,
+    introMimeType: d.introMimeType ? String(d.introMimeType) : undefined,
+    introDurationSeconds:
+      d.introDurationSeconds !== undefined ? Number(d.introDurationSeconds) : undefined,
+    introChunkCount:
+      d.introChunkCount !== undefined ? Number(d.introChunkCount) : undefined,
     createdAtMs: tsToMs(d.createdAt),
     updatedAtMs: tsToMs(d.updatedAt),
   };
@@ -809,7 +818,7 @@ export async function updateChannelSettings(
 
     if (updates.isPublic !== channel.isPublic) {
       const pendingUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
-      const [playlistSnap, ownerTracksSnap] = await Promise.all([
+      const [playlistSnap, ownerTracksSnap, introChunksSnap] = await Promise.all([
         getDocs(
           query(
             collection(db, 'channels', channel.id, 'playlistItems'),
@@ -817,6 +826,12 @@ export async function updateChannelSettings(
           )
         ),
         getDocs(query(collection(db, 'tracks'), where('ownerId', '==', channel.ownerId))),
+        getDocs(
+          query(
+            collection(db, 'channels', channel.id, 'introChunks'),
+            where('ownerId', '==', channel.ownerId)
+          )
+        ),
       ]);
       for (const itemDoc of playlistSnap.docs) {
         pendingUpdates.push({ ref: itemDoc.ref, data: { channelIsPublic: updates.isPublic } });
@@ -828,6 +843,9 @@ export async function updateChannelSettings(
             data: { channelIsPublic: updates.isPublic, updatedAt: serverTimestamp() },
           });
         }
+      }
+      for (const introChunkDoc of introChunksSnap.docs) {
+        pendingUpdates.push({ ref: introChunkDoc.ref, data: { isReadablePublic: updates.isPublic } });
       }
       await commitUpdatesChunked(pendingUpdates);
     }
@@ -905,13 +923,21 @@ export async function deleteRadioChannel(
     const tracksQuery = actorIsAdmin
       ? query(collection(db, 'tracks'), where('channelId', '==', channel.id))
       : query(collection(db, 'tracks'), where('ownerId', '==', channel.ownerId));
+    const introChunksQuery = actorIsAdmin
+      ? query(collection(db, 'channels', channel.id, 'introChunks'))
+      : query(
+          collection(db, 'channels', channel.id, 'introChunks'),
+          where('ownerId', '==', channel.ownerId)
+        );
 
-    const [playlistSnap, listenersSnap, ownerSnap, rawTracksSnap] = await Promise.all([
-      getDocs(playlistQuery),
-      getDocs(listenersQuery),
-      getDoc(doc(db, 'users', channel.ownerId)),
-      getDocs(tracksQuery),
-    ]);
+    const [playlistSnap, listenersSnap, ownerSnap, rawTracksSnap, introChunksSnap] =
+      await Promise.all([
+        getDocs(playlistQuery),
+        getDocs(listenersQuery),
+        getDoc(doc(db, 'users', channel.ownerId)),
+        getDocs(tracksQuery),
+        getDocs(introChunksQuery),
+      ]);
 
     const channelTracksDocs = rawTracksSnap.docs.filter(
       (tDoc) => tDoc.data().channelId === channel.id
@@ -923,6 +949,7 @@ export async function deleteRadioChannel(
     const subRefs: DocumentReference[] = [];
     for (const item of playlistSnap.docs) subRefs.push(item.ref);
     for (const listener of listenersSnap.docs) subRefs.push(listener.ref);
+    for (const ic of introChunksSnap.docs) subRefs.push(ic.ref);
 
     const deletedTrackIds: string[] = [];
     for (const tDoc of channelTracksDocs) {
@@ -960,6 +987,9 @@ export async function deleteRadioChannel(
     }
     await finalBatch.commit();
 
+    if (channel.introId) {
+      await deleteLocalAudioBlob(channel.introId);
+    }
     for (const tid of deletedTrackIds) {
       await deleteLocalAudioBlob(tid);
     }
@@ -1384,12 +1414,19 @@ export async function recordPodcastEpisodePlayWithCooldown(
   markChannelPlayed(episode.id);
   if (!podcast.isStarterDemo && auth.currentUser) {
     try {
+      const todayKey = getUtcDateKey();
+      const pruned = pruneRecentStreamsMap(podcast.recentPlaysByDay);
+      const nextRecent = {
+        ...pruned,
+        [todayKey]: (pruned[todayKey] || 0) + 1,
+      };
       await updateDoc(doc(db, 'podcasts', podcast.id, 'episodes', episode.id), {
         playCount: increment(1),
         updatedAt: serverTimestamp(),
       });
       await updateDoc(doc(db, 'podcasts', podcast.id), {
         totalPlays: increment(1),
+        recentPlaysByDay: nextRecent,
         updatedAt: serverTimestamp(),
       });
       await updateDoc(doc(db, 'users', episode.ownerId), {
@@ -1724,6 +1761,172 @@ export async function resolvePodcastEpisodeAudioSource(
   );
 }
 
+export async function resolveChannelIntroAudioSource(
+  channel: RadioChannel
+): Promise<{ kind: 'url'; url: string; revoke: boolean }> {
+  const introId = channel.introId;
+  const chunkCount = Number(channel.introChunkCount || 0);
+  if (!introId || chunkCount <= 0) {
+    throw new Error(`No intro audio configured for "${channel.name}".`);
+  }
+
+  const localBlob = await getLocalAudioBlob(introId);
+  if (localBlob) {
+    return { kind: 'url', url: URL.createObjectURL(localBlob), revoke: true };
+  }
+
+  const chunks: string[] = new Array(chunkCount);
+  const CONCURRENCY = 8;
+  for (let start = 0; start < chunkCount; start += CONCURRENCY) {
+    const end = Math.min(start + CONCURRENCY, chunkCount);
+    const batchPromises: Promise<void>[] = [];
+    for (let i = start; i < end; i++) {
+      const chunkRef = doc(db, 'channels', channel.id, 'introChunks', `chunk_${i}`);
+      batchPromises.push(
+        getDoc(chunkRef).then((snap) => {
+          if (!snap.exists()) {
+            throw new Error(`Missing intro chunk ${i} for "${channel.name}".`);
+          }
+          chunks[i] = String(snap.data().dataBase64 || '');
+        })
+      );
+    }
+    await Promise.all(batchPromises);
+  }
+
+  if (chunks.length > 0 && chunks.every((c) => c.length > 0)) {
+    const blob = base64ChunksToBlob(chunks, channel.introMimeType || 'audio/mpeg');
+    await saveAudioBlobLocally(introId, blob);
+    return { kind: 'url', url: URL.createObjectURL(blob), revoke: true };
+  }
+
+  throw new Error(`Radio Intro audio for "${channel.name}" could not be loaded.`);
+}
+
+export async function saveChannelIntro(
+  user: User,
+  channel: RadioChannel,
+  file: File,
+  title: string
+): Promise<void> {
+  const MAX_INTRO_BYTES = 20 * 1024 * 1024;
+  if (file.size > MAX_INTRO_BYTES) {
+    throw new Error('Radio Intro file exceeds the 20 MB limit.');
+  }
+
+  const { normalizedMimeType, durationSeconds } = await validateAudioUploadForRole(file, 'intro');
+  const chunks = await fileToBase64Chunks(file);
+  if (chunks.length === 0 || chunks.length > MAX_FIRESTORE_CHUNKS) {
+    throw new Error('Radio Intro audio is empty or exceeds the maximum chunk count.');
+  }
+
+  const introId = makeId('intro');
+  const cleanTitle =
+    title.trim().slice(0, 100) ||
+    file.name.replace(/\.(mp3|m4a|wav)$/i, '').slice(0, 100) ||
+    `${channel.name} Intro`;
+  const path = `channels/${channel.id}`;
+  const actorIsAdmin = isDompinatorAccount(null, auth.currentUser);
+
+  await saveAudioBlobLocally(introId, file);
+
+  try {
+    const existingChunksQuery = actorIsAdmin
+      ? query(collection(db, 'channels', channel.id, 'introChunks'))
+      : query(
+          collection(db, 'channels', channel.id, 'introChunks'),
+          where('ownerId', '==', channel.ownerId)
+        );
+    const existingChunksSnap = await getDocs(existingChunksQuery);
+    if (!existingChunksSnap.empty) {
+      await commitDeletesChunked(existingChunksSnap.docs.map((c) => c.ref));
+    }
+
+    await updateDoc(doc(db, 'channels', channel.id), {
+      introEnabled: true,
+      introId,
+      introTitle: cleanTitle,
+      introFileName: file.name.slice(0, 140),
+      introMimeType: normalizedMimeType,
+      introDurationSeconds: durationSeconds,
+      introChunkCount: chunks.length,
+      updatedAt: serverTimestamp(),
+    });
+
+    const BATCH_CHUNK_COUNT = 8;
+    for (let start = 0; start < chunks.length; start += BATCH_CHUNK_COUNT) {
+      const batch = writeBatch(db);
+      const end = Math.min(start + BATCH_CHUNK_COUNT, chunks.length);
+      for (let idx = start; idx < end; idx++) {
+        batch.set(doc(db, 'channels', channel.id, 'introChunks', `chunk_${idx}`), {
+          introId,
+          channelId: channel.id,
+          ownerId: user.uid,
+          isReadablePublic: channel.isPublic,
+          index: idx,
+          dataBase64: chunks[idx],
+        });
+      }
+      await batch.commit();
+    }
+
+    if (channel.introId && channel.introId !== introId) {
+      await deleteLocalAudioBlob(channel.introId);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleChannelIntroEnabled(
+  channel: RadioChannel,
+  enabled: boolean
+): Promise<void> {
+  const path = `channels/${channel.id}`;
+  try {
+    await updateDoc(doc(db, 'channels', channel.id), {
+      introEnabled: enabled,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteChannelIntro(channel: RadioChannel): Promise<void> {
+  const path = `channels/${channel.id}`;
+  const actorIsAdmin = isDompinatorAccount(null, auth.currentUser);
+  try {
+    const existingChunksQuery = actorIsAdmin
+      ? query(collection(db, 'channels', channel.id, 'introChunks'))
+      : query(
+          collection(db, 'channels', channel.id, 'introChunks'),
+          where('ownerId', '==', channel.ownerId)
+        );
+    const existingChunksSnap = await getDocs(existingChunksQuery);
+    if (!existingChunksSnap.empty) {
+      await commitDeletesChunked(existingChunksSnap.docs.map((c) => c.ref));
+    }
+
+    await updateDoc(doc(db, 'channels', channel.id), {
+      introEnabled: false,
+      introId: '',
+      introTitle: '',
+      introFileName: '',
+      introMimeType: '',
+      introDurationSeconds: 0,
+      introChunkCount: 0,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (channel.introId) {
+      await deleteLocalAudioBlob(channel.introId);
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 // ---------- Podcasts & Episodes (Audio File Upload or Mic Recording) ----------
 
 function mapPodcastDoc(id: string, d: Record<string, unknown>): Podcast {
@@ -1738,6 +1941,9 @@ function mapPodcastDoc(id: string, d: Record<string, unknown>): Podcast {
     coverImageURL: d.coverImageURL ? String(d.coverImageURL) : undefined,
     episodeCount: Number(d.episodeCount || 0),
     totalPlays: Number(d.totalPlays || 0),
+    recentPlaysByDay: pruneRecentStreamsMap(
+      (d.recentPlaysByDay as Record<string, number> | undefined) || undefined
+    ),
     createdAtMs: tsToMs(d.createdAt),
     updatedAtMs: tsToMs(d.updatedAt),
   };
@@ -2694,12 +2900,17 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
     const deletedAudioIds: string[] = [];
 
     for (const chDoc of channelsSnap.docs) {
-      const [plSnap, lsSnap] = await Promise.all([
+      const [plSnap, lsSnap, icSnap] = await Promise.all([
         getDocs(collection(db, 'channels', chDoc.id, 'playlistItems')),
         getDocs(collection(db, 'channels', chDoc.id, 'listeners')),
+        getDocs(collection(db, 'channels', chDoc.id, 'introChunks')),
       ]);
       plSnap.docs.forEach((d) => refsToDelete.push(d.ref));
       lsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
+      icSnap.docs.forEach((d) => refsToDelete.push(d.ref));
+      if (chDoc.data().introId) {
+        deletedAudioIds.push(String(chDoc.data().introId));
+      }
 
       const freqKey = normalizeFrequencyKey(String(chDoc.data().frequency || ''));
       if (freqKey) {
@@ -2863,10 +3074,11 @@ export async function resetAllPlaysAndStreams(
 
     for (const pDoc of podcastsSnap.docs) {
       const d = pDoc.data();
-      if (Number(d.totalPlays || 0) !== 0) {
+      const recentP = d.recentPlaysByDay as Record<string, unknown> | undefined;
+      if (Number(d.totalPlays || 0) !== 0 || (recentP && Object.keys(recentP).length > 0)) {
         podcastUpdates.push({
           ref: pDoc.ref,
-          data: { totalPlays: 0, updatedAt: serverTimestamp() },
+          data: { totalPlays: 0, recentPlaysByDay: {}, updatedAt: serverTimestamp() },
         });
       }
       const epsSnap = await getDocs(collection(db, 'podcasts', pDoc.id, 'episodes'));

@@ -1,4 +1,4 @@
-export type AudioUploadRole = 'song' | 'talk' | 'ad' | 'podcast';
+export type AudioUploadRole = 'song' | 'talk' | 'ad' | 'podcast' | 'intro';
 
 export interface ValidatedAudioFile {
   ok: boolean;
@@ -64,13 +64,15 @@ export function validateAudioFileFormat(
     };
   }
 
-  const maxBytes = role === 'ad' ? 20 * 1024 * 1024 : 65 * 1024 * 1024;
+  const maxBytes = role === 'ad' || role === 'intro' ? 20 * 1024 * 1024 : 65 * 1024 * 1024;
   if (file.size > maxBytes) {
     return {
       ok: false,
       error:
         role === 'ad'
           ? 'AD audio file exceeds the 20 MB maximum upload limit.'
+          : role === 'intro'
+          ? 'Radio Intro audio file exceeds the 20 MB maximum upload limit.'
           : 'File exceeds the 65 MB maximum upload limit.',
     };
   }
@@ -197,6 +199,12 @@ export async function validateAudioUploadForRole(
     );
   }
 
+  if (role === 'intro' && !wav && rawSeconds > 30.4) {
+    throw new Error(
+      `Radio Intro cannot exceed 30 seconds (this file is ${Math.ceil(rawSeconds)}s).`
+    );
+  }
+
   if (role === 'podcast' && !wav && rawSeconds > 7200) {
     throw new Error('Podcast episodes cannot exceed 2 hours.');
   }
@@ -204,7 +212,7 @@ export async function validateAudioUploadForRole(
   let durationSeconds: number;
   if (wav) {
     durationSeconds = Math.min(19.99, Math.max(0.5, Number(rawSeconds.toFixed(2))));
-  } else if (role === 'ad') {
+  } else if (role === 'ad' || role === 'intro') {
     durationSeconds = Math.min(30, Math.max(1, Math.round(rawSeconds)));
   } else {
     durationSeconds = Math.max(1, Math.ceil(rawSeconds));

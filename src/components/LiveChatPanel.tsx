@@ -7,6 +7,8 @@ import {
   Send,
   Trash2,
 } from 'lucide-react';
+import { getSharedAudioFrequencyData } from '../lib/audioUnlock';
+import { synthPlayer } from '../lib/synthEngine';
 import type { LiveChatMessage, RadioChannel, UserProfile } from '../types/rds';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
@@ -14,6 +16,8 @@ interface LiveChatPanelProps {
   channel: RadioChannel;
   messages: LiveChatMessage[];
   trueListenerCount: number;
+  isAudioPlaying: boolean;
+  isPlayingIntro?: boolean;
   isSignedIn: boolean;
   currentUserId: string | null;
   profile: UserProfile | null;
@@ -40,6 +44,8 @@ export function LiveChatPanel({
   channel,
   messages,
   trueListenerCount,
+  isAudioPlaying,
+  isPlayingIntro = false,
   isSignedIn,
   currentUserId,
   profile,
@@ -55,12 +61,96 @@ export function LiveChatPanel({
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     if (!collapsed) {
       scrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
     }
   }, [messages.length, collapsed, channel.id]);
+
+  // Smooth Live Audio Visualizer fixed smoothly across the top edge of the LIVE Chat box
+  useEffect(() => {
+    const canvas = spectrumCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    const barCount = 28;
+    const smoothed = new Float32Array(barCount).fill(0.12);
+    const bins = new Uint8Array(32);
+
+    const draw = () => {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      let hasLiveSignal = false;
+      let hasNonZeroBins = false;
+
+      if (isAudioPlaying) {
+        hasLiveSignal =
+          getSharedAudioFrequencyData(bins) || synthPlayer.getFrequencyData(bins);
+        if (hasLiveSignal) {
+          for (let b = 0; b < bins.length; b++) {
+            if (bins[b] > 2) {
+              hasNonZeroBins = true;
+              break;
+            }
+          }
+        }
+      }
+
+      const gap = 3;
+      const barWidth = (w - gap * (barCount + 1)) / barCount;
+      const t = performance.now() / 190;
+
+      const grad = ctx.createLinearGradient(0, h, 0, 2);
+      if (isAudioPlaying) {
+        grad.addColorStop(0, '#059669');
+        grad.addColorStop(0.55, '#10B981');
+        grad.addColorStop(1, '#6EE7B7');
+      } else {
+        grad.addColorStop(0, '#12261E');
+        grad.addColorStop(1, '#1E3F31');
+      }
+      ctx.fillStyle = grad;
+
+      for (let i = 0; i < barCount; i++) {
+        let target = 0.1;
+        if (isAudioPlaying) {
+          if (hasLiveSignal && hasNonZeroBins) {
+            const binIdx = Math.min(bins.length - 1, Math.floor((i / barCount) * (bins.length * 0.8)));
+            target = Math.max(0.14, (bins[binIdx] / 255) * 0.96);
+          } else {
+            const wave =
+              0.24 +
+              0.38 * Math.abs(Math.sin(t + i * 0.45)) +
+              0.22 * Math.abs(Math.cos(t * 1.4 - i * 0.28));
+            target = Math.min(0.92, wave);
+          }
+        }
+
+        const rate = target > smoothed[i] ? 0.34 : 0.18;
+        smoothed[i] = smoothed[i] + (target - smoothed[i]) * rate;
+
+        const barH = Math.max(3, smoothed[i] * (h - 6));
+        const x = gap + i * (barWidth + gap);
+        const y = h - barH - 2;
+        const r = Math.min(2, barWidth / 2);
+
+        ctx.beginPath();
+        ctx.roundRect(x, y, barWidth, barH, [r, r, 0, 0]);
+        ctx.fill();
+      }
+
+      rafId = requestAnimationFrame(draw);
+    };
+
+    rafId = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(rafId);
+  }, [isAudioPlaying]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,6 +173,20 @@ export function LiveChatPanel({
       aria-label="LIVE Chat"
       className="fixed right-3 sm:right-5 bottom-[78px] z-40 w-[calc(100vw-24px)] sm:w-[340px] rounded-xl border border-emerald-500/35 bg-[#070D0B]/96 backdrop-blur-lg shadow-2xl overflow-hidden flex flex-col"
     >
+      {/* Live Audio Visualizer smoothly seated across the top of the LIVE Chat box */}
+      <div className="relative h-9 w-full bg-gradient-to-b from-[#0E1E18] via-[#0A1511] to-[#08100D] border-b border-emerald-500/20 px-2.5 pt-1 flex items-end overflow-hidden">
+        <canvas
+          ref={spectrumCanvasRef}
+          width={320}
+          height={32}
+          aria-hidden="true"
+          className="w-full h-7 block"
+        />
+        <span className="pointer-events-none absolute top-1 left-2.5 text-[9px] font-mono uppercase tracking-wider text-emerald-300/75">
+          {isPlayingIntro ? 'Radio Intro' : isAudioPlaying ? 'Live Audio' : 'Standby'}
+        </span>
+      </div>
+
       {/* Header */}
       <div className="px-4 py-2.5 border-b border-emerald-500/20 bg-[#0A1310] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">

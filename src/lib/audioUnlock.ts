@@ -6,6 +6,60 @@ export const SILENT_UNLOCK_URI =
 
 let sharedAudioEl: HTMLAudioElement | null = null;
 let audioUnlocked = false;
+let sharedAudioCtx: AudioContext | null = null;
+let sharedAnalyser: AnalyserNode | null = null;
+const connectedAudioEls = new WeakSet<HTMLAudioElement>();
+
+function ensureSharedAnalyserConnected(el: HTMLAudioElement): void {
+  try {
+    if (!sharedAudioCtx) {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      sharedAudioCtx = new AudioCtx();
+      sharedAnalyser = sharedAudioCtx.createAnalyser();
+      sharedAnalyser.fftSize = 64;
+      sharedAnalyser.smoothingTimeConstant = 0.78;
+      sharedAnalyser.connect(sharedAudioCtx.destination);
+    }
+    if (sharedAudioCtx && sharedAnalyser && !connectedAudioEls.has(el)) {
+      const srcNode = sharedAudioCtx.createMediaElementSource(el);
+      srcNode.connect(sharedAnalyser);
+      connectedAudioEls.add(el);
+    }
+  } catch {
+    // Non-fatal analyser setup fallback
+  }
+}
+
+export function resumeSharedAudioContext(): void {
+  if (sharedAudioEl) {
+    ensureSharedAnalyserConnected(sharedAudioEl);
+  }
+  if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
+    void sharedAudioCtx.resume().catch(() => {
+      // Ignore autoplay resume rejection
+    });
+  }
+}
+
+export function getSharedAudioFrequencyData(target: Uint8Array): boolean {
+  if (
+    !sharedAnalyser ||
+    !sharedAudioEl ||
+    sharedAudioEl.paused ||
+    isSilentUnlockUri(sharedAudioEl.getAttribute('src'))
+  ) {
+    return false;
+  }
+  try {
+    sharedAnalyser.getByteFrequencyData(target as Uint8Array<ArrayBuffer>);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function registerSharedAudioElement(el: HTMLAudioElement | null): void {
   sharedAudioEl = el;
@@ -16,6 +70,7 @@ export function isSilentUnlockUri(src: string | null | undefined): boolean {
 }
 
 export function unlockAudioOnGesture(): void {
+  resumeSharedAudioContext();
   const el = sharedAudioEl;
   if (!el || audioUnlocked) return;
   try {

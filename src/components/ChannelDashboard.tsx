@@ -20,6 +20,7 @@ import {
   Search,
   Settings,
   Shuffle,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -51,7 +52,7 @@ import {
 import { ChannelShieldCover, SongCoverArt } from './HexShieldArt';
 import { MicRecorderWidget } from './MicRecorderWidget';
 
-export type DashboardMenu = 'overview' | 'songs' | 'talk' | 'ads' | 'settings';
+export type DashboardMenu = 'overview' | 'songs' | 'talk' | 'intro' | 'ads' | 'settings';
 
 interface ChannelDashboardProps {
   channel: RadioChannel;
@@ -65,6 +66,7 @@ interface ChannelDashboardProps {
   onBack: () => void;
   onTuneIn: (channel: RadioChannel) => void;
   onPreviewTrack: (track: AudioTrack) => void;
+  onPreviewIntro: () => void;
   onPlayAd: (ad: AudioAd) => void;
   onOpenTrackMenu?: (track: AudioTrack) => void;
   onOpenChannelMenu?: (channel: RadioChannel) => void;
@@ -76,6 +78,9 @@ interface ChannelDashboardProps {
     visibility: TrackVisibility,
     coverImageURL?: string
   ) => Promise<void>;
+  onSaveIntro: (file: File, title: string) => Promise<void>;
+  onToggleIntroEnabled: (enabled: boolean) => Promise<void>;
+  onDeleteIntro: () => Promise<void>;
   onToggleTrackVisibility: (track: AudioTrack, next: TrackVisibility) => Promise<void>;
   onAttachPublicTrack: (track: AudioTrack) => Promise<void>;
   onTogglePlaylistItemActive: (item: PlaylistItem, nextActive: boolean) => Promise<void>;
@@ -125,10 +130,14 @@ export function ChannelDashboard({
   onBack,
   onTuneIn,
   onPreviewTrack,
+  onPreviewIntro,
   onPlayAd,
   onOpenTrackMenu,
   onOpenChannelMenu,
   onUploadTrack,
+  onSaveIntro,
+  onToggleIntroEnabled,
+  onDeleteIntro,
   onToggleTrackVisibility,
   onAttachPublicTrack,
   onTogglePlaylistItemActive,
@@ -157,6 +166,14 @@ export function ChannelDashboard({
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [talkSourceMode, setTalkSourceMode] = useState<'file' | 'mic'>('file');
+
+  // Radio Intro states
+  const [introSourceMode, setIntroSourceMode] = useState<'file' | 'mic'>('file');
+  const [introFile, setIntroFile] = useState<File | null>(null);
+  const [introTitle, setIntroTitle] = useState('');
+  const [introBusy, setIntroBusy] = useState(false);
+  const [introError, setIntroError] = useState<string | null>(null);
+  const [introNotice, setIntroNotice] = useState<string | null>(null);
 
   // Public library import panel toggle
   const [showPublicImport, setShowPublicImport] = useState(false);
@@ -428,6 +445,7 @@ export function ChannelDashboard({
     { id: 'overview', label: 'Overview', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'songs', label: 'Songs', icon: <Music className="w-4 h-4" /> },
     { id: 'talk', label: 'Talk', icon: <Mic className="w-4 h-4" /> },
+    { id: 'intro', label: 'Radio Intro', icon: <Sparkles className="w-4 h-4" /> },
     { id: 'ads', label: 'ADS', icon: <Megaphone className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
   ];
@@ -1378,6 +1396,39 @@ export function ChannelDashboard({
                 )}
               </div>
 
+              {/* Radio Intro Quick Card */}
+              <div className="rds-emerald-surface rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-300 shrink-0">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-semibold text-white">
+                      Radio Join Intro{' '}
+                      <span className="ml-1.5 text-[11px] font-mono text-emerald-300">
+                        {channel.introId && (channel.introChunkCount || 0) > 0
+                          ? channel.introEnabled
+                            ? `Active (${formatDuration(channel.introDurationSeconds || 0)})`
+                            : 'Paused'
+                          : 'Not Set'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      {channel.introId && (channel.introChunkCount || 0) > 0
+                        ? `"${channel.introTitle || 'Channel Intro'}" plays whenever anyone tunes into your station before joining live 24/7 audio.`
+                        : 'Add a short jingle or welcome voice clip that plays every time someone joins this radio.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveMenu('intro')}
+                  className="px-3.5 py-2 rounded-lg border border-emerald-500/30 text-xs font-medium text-emerald-200 hover:border-emerald-400 cursor-pointer shrink-0"
+                >
+                  {channel.introId ? 'Manage Intro' : 'Add Radio Intro'}
+                </button>
+              </div>
+
               {/* Active Listeners Table */}
               <div className="rds-emerald-surface rounded-xl p-6 space-y-3">
                 <div className="flex items-center justify-between">
@@ -1415,7 +1466,297 @@ export function ChannelDashboard({
           {/* 3. TALK MENU */}
           {activeMenu === 'talk' && renderUploadAndTrackManager('talk')}
 
-          {/* 4. ADS MENU */}
+          {/* 4. RADIO INTRO MENU */}
+          {activeMenu === 'intro' && (() => {
+            const hasIntro = Boolean(channel.introId && (channel.introChunkCount || 0) > 0);
+            const handleIntroFileSelect = async (file: File | null) => {
+              setIntroError(null);
+              setIntroNotice(null);
+              if (!file) {
+                setIntroFile(null);
+                return;
+              }
+              try {
+                await validateAudioUploadForRole(file, 'intro');
+                setIntroFile(file);
+                if (!introTitle.trim()) {
+                  setIntroTitle(file.name.replace(/\.(mp3|m4a|wav)$/i, ''));
+                }
+              } catch (err) {
+                setIntroFile(null);
+                setIntroError(
+                  err instanceof Error
+                    ? err.message
+                    : 'Radio Intro must be .mp3/.m4a up to 30s or .wav under 20s.'
+                );
+              }
+            };
+
+            const handleSaveIntroSubmit = async (e: React.FormEvent) => {
+              e.preventDefault();
+              if (!introFile) {
+                setIntroError('Choose an audio file or record your mic first.');
+                return;
+              }
+              setIntroError(null);
+              setIntroNotice(null);
+              setIntroBusy(true);
+              try {
+                await onSaveIntro(
+                  introFile,
+                  introTitle.trim() || `${channel.name} Intro`
+                );
+                setIntroFile(null);
+                setIntroTitle('');
+                setIntroNotice(
+                  'Radio Intro saved & enabled! Every listener joining this radio will hear it first.'
+                );
+              } catch (err) {
+                setIntroError(err instanceof Error ? err.message : 'Unable to save Radio Intro.');
+              } finally {
+                setIntroBusy(false);
+              }
+            };
+
+            return (
+              <div className="space-y-6">
+                <div className="rds-emerald-surface rounded-xl p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                    <div className="space-y-1">
+                      <h2 className="font-display text-xl font-semibold text-white">
+                        Radio Intro (Plays Every Time Someone Joins)
+                      </h2>
+                      <p className="text-sm text-slate-300">
+                        Upload a short station intro (.mp3 or .m4a max 30s, or .wav under 20s) or record directly from your mic. Listeners hear it right when they tune in before smoothly entering your live 24/7 broadcast.
+                      </p>
+                    </div>
+                    {hasIntro && (
+                      <button
+                        type="button"
+                        disabled={introBusy}
+                        onClick={() => {
+                          setIntroError(null);
+                          setIntroBusy(true);
+                          void onToggleIntroEnabled(!channel.introEnabled)
+                            .then(() =>
+                              setIntroNotice(
+                                !channel.introEnabled
+                                  ? 'Radio Intro enabled for joining listeners.'
+                                  : 'Radio Intro paused (audio kept saved).'
+                              )
+                            )
+                            .catch((err) =>
+                              setIntroError(
+                                err instanceof Error ? err.message : 'Unable to toggle Radio Intro.'
+                              )
+                            )
+                            .finally(() => setIntroBusy(false));
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer shrink-0 ${
+                          channel.introEnabled
+                            ? 'border border-amber-500/35 text-amber-200 hover:border-amber-400'
+                            : 'rds-emerald-material text-slate-950'
+                        }`}
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                        {channel.introEnabled ? 'Disable Intro' : 'Enable Intro'}
+                      </button>
+                    )}
+                  </div>
+
+                  {hasIntro ? (
+                    <div className="rounded-lg border border-emerald-500/25 bg-[#080E0C] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 flex items-center justify-center shrink-0">
+                          <Sparkles className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-sm text-white truncate">
+                              {channel.introTitle || `${channel.name} Intro`}
+                            </span>
+                            <span
+                              className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                                channel.introEnabled
+                                  ? 'bg-emerald-500/20 text-emerald-200'
+                                  : 'bg-slate-800 text-slate-300'
+                              }`}
+                            >
+                              {channel.introEnabled ? 'Enabled' : 'Disabled'}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-400 font-mono tabular-nums truncate mt-0.5">
+                            {channel.introFileName || 'intro.mp3'} ·{' '}
+                            {formatDuration(channel.introDurationSeconds || 0)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={onPreviewIntro}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-500/15 text-emerald-200 text-xs font-medium hover:bg-emerald-500/25 cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          Preview Intro
+                        </button>
+                        <button
+                          type="button"
+                          disabled={introBusy}
+                          onClick={() => {
+                            setIntroError(null);
+                            setIntroBusy(true);
+                            void onDeleteIntro()
+                              .then(() => setIntroNotice('Removed Radio Intro.'))
+                              .catch((err) =>
+                                setIntroError(
+                                  err instanceof Error ? err.message : 'Unable to delete intro.'
+                                )
+                              )
+                              .finally(() => setIntroBusy(false));
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-red-500/30 text-xs text-red-300 hover:bg-red-950/50 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-emerald-500/25 bg-[#080E0C] px-4 py-3 text-xs text-slate-400">
+                      No Radio Intro uploaded yet. Add one below so every tuning listener hears your station welcome clip!
+                    </div>
+                  )}
+                </div>
+
+                <form
+                  onSubmit={(e) => void handleSaveIntroSubmit(e)}
+                  className="rds-emerald-surface rounded-xl p-6 space-y-4"
+                >
+                  <div>
+                    <h3 className="font-display text-base font-semibold text-white">
+                      {hasIntro ? 'Replace Radio Intro' : 'Upload or Record Radio Intro'}
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Accepted: .mp3 / .m4a (up to 30 seconds) or .wav (under 20 seconds).
+                    </p>
+                  </div>
+
+                  {introError && (
+                    <div className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/40 px-4 py-2.5 text-sm text-red-200">
+                      <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-red-400" />
+                      <span>{introError}</span>
+                    </div>
+                  )}
+
+                  {introNotice && (
+                    <div className="flex items-center gap-2 rounded-lg border border-emerald-500/35 bg-emerald-950/40 px-4 py-2.5 text-sm text-emerald-200">
+                      <Check className="w-4 h-4 shrink-0 text-emerald-400" />
+                      <span>{introNotice}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1 p-1 rounded-lg bg-[#080E0C] border border-emerald-500/20 w-fit">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIntroSourceMode('file');
+                        setIntroError(null);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                        introSourceMode === 'file'
+                          ? 'bg-emerald-500/20 text-emerald-200'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Upload Sound File
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIntroSourceMode('mic');
+                        setIntroError(null);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                        introSourceMode === 'mic'
+                          ? 'bg-emerald-500/20 text-emerald-200'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Mic className="w-3.5 h-3.5" />
+                      Record Mic
+                    </button>
+                  </div>
+
+                  {introSourceMode === 'mic' ? (
+                    <MicRecorderWidget
+                      preferWavUnder20s
+                      fileNameBase="radio_intro"
+                      helperLabel="Record your station intro jingle (under 20s saved as .wav, up to 30s saved as .mp3)."
+                      hasReadyFile={Boolean(introFile)}
+                      readyFileName={introFile?.name}
+                      onRecordedFile={(file) => {
+                        setIntroError(null);
+                        setIntroNotice(null);
+                        setIntroFile(file);
+                        if (!introTitle.trim()) {
+                          setIntroTitle(`${channel.name} Intro`);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <label className="block">
+                      <span className="text-xs font-medium text-slate-300 block mb-1.5">
+                        Intro Audio (.mp3 / .m4a max 30s, or .wav under 20s)
+                      </span>
+                      <div className="flex items-center justify-between gap-4 rounded-lg border border-dashed border-emerald-500/35 bg-[#080E0C] px-4 py-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span className="text-sm text-slate-300 truncate">
+                            {introFile
+                              ? introFile.name
+                              : 'Choose .mp3, .m4a (<=30s), or .wav (<20s)...'}
+                          </span>
+                        </div>
+                        <input
+                          type="file"
+                          accept=".mp3,.m4a,.wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/x-wav"
+                          onChange={(e) => void handleIntroFileSelect(e.target.files?.[0] || null)}
+                          className="text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/20 file:text-emerald-200 hover:file:bg-emerald-500/30 cursor-pointer"
+                        />
+                      </div>
+                    </label>
+                  )}
+
+                  <label className="space-y-1.5 block">
+                    <span className="text-xs font-medium text-slate-300">Intro Label</span>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={introTitle}
+                      onChange={(e) => setIntroTitle(e.target.value)}
+                      placeholder={`e.g. Welcome to ${channel.name}`}
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
+                    />
+                  </label>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={introBusy || !introFile}
+                      className="px-5 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-sm hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                    >
+                      {introBusy ? 'Saving Intro...' : hasIntro ? 'Replace & Enable Intro' : 'Save & Enable Intro'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            );
+          })()}
+
+          {/* 5. ADS MENU */}
           {activeMenu === 'ads' && (() => {
             const currentBreakSec = normalizeAdBreakSeconds(channel.adBreakSeconds);
             const currentBreakMins = currentBreakSec / 60;

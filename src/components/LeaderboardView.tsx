@@ -1,22 +1,26 @@
 import React, { useMemo, useState } from 'react';
-import { Crown, Flame, Headphones, Play, Radio, Trophy, Users } from 'lucide-react';
+import { Crown, Flame, Headphones, Play, Podcast as PodcastIcon, Radio, Trophy, Users } from 'lucide-react';
 import { formatDuration } from '../lib/cooldowns';
 import {
+  getPodcastLast7DaysPlays,
   getTrackLast7DaysStreams,
+  getTrendingTopNPodcasts,
   getTrendingTopNSongs,
   type AudioTrack,
+  type Podcast,
   type RadioChannel,
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover, SongCoverArt } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
-type LeaderboardTab = 'songs' | 'users' | 'radios';
+type LeaderboardTab = 'songs' | 'users' | 'radios' | 'podcasts';
 
 interface LeaderboardViewProps {
   publicSongs: AudioTrack[];
   users: UserProfile[];
   channels: RadioChannel[];
+  podcasts: Podcast[];
   trueListenersByChannelId: Record<string, number>;
   activeChannelId: string | null;
   activeTrackId: string | null;
@@ -26,12 +30,14 @@ interface LeaderboardViewProps {
   onOpenUserProfile: (user: UserProfile) => void;
   onTuneIn: (channel: RadioChannel) => void;
   onOpenChannelMenu: (channel: RadioChannel) => void;
+  onOpenPodcast: (podcast: Podcast) => void;
 }
 
 export function LeaderboardView({
   publicSongs,
   users,
   channels,
+  podcasts,
   trueListenersByChannelId,
   activeChannelId,
   activeTrackId,
@@ -41,12 +47,18 @@ export function LeaderboardView({
   onOpenUserProfile,
   onTuneIn,
   onOpenChannelMenu,
+  onOpenPodcast,
 }: LeaderboardViewProps) {
   const [tab, setTab] = useState<LeaderboardTab>('songs');
 
   const top50TrendingSongs = useMemo(
     () => getTrendingTopNSongs(publicSongs, 50, nowMs),
     [publicSongs, nowMs]
+  );
+
+  const top50TrendingPodcasts = useMemo(
+    () => getTrendingTopNPodcasts(podcasts, 50, nowMs),
+    [podcasts, nowMs]
   );
 
   const rankedUsers = useMemo(() => {
@@ -82,11 +94,11 @@ export function LeaderboardView({
             Leaderboard
           </h1>
           <p className="text-xs sm:text-sm text-slate-400">
-            Top 50 Trending Songs (last 7 days), creator Streams &amp; Plays totals, and Trending Radios.
+            Top 50 Trending Songs, creator Streams &amp; Plays totals, Trending Radios, and Top 50 Trending Podcasts.
           </p>
         </div>
 
-        {/* 3 Leaderboard Tabs */}
+        {/* 4 Leaderboard Tabs */}
         <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#0C1411] border border-emerald-500/20 w-fit">
           <button
             type="button"
@@ -123,6 +135,18 @@ export function LeaderboardView({
           >
             <Radio className="w-3.5 h-3.5" />
             Trending Radios
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('podcasts')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer transition ${
+              tab === 'podcasts'
+                ? 'bg-emerald-500/20 text-emerald-200'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <PodcastIcon className="w-3.5 h-3.5 text-emerald-300" />
+            Trending Podcasts (Top 50)
           </button>
         </div>
       </div>
@@ -361,6 +385,87 @@ export function LeaderboardView({
                       >
                         <Play className="w-3.5 h-3.5" />
                         {isTuned ? 'Tuned In' : 'Tune In'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 4. TRENDING PODCASTS (TOP 50) */}
+      {tab === 'podcasts' && (
+        <div className="rds-emerald-surface rounded-xl overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-emerald-500/15 flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-semibold text-white">
+              Trending Podcasts (Top 50 · Last 7 Days)
+            </h2>
+            <span className="font-mono tabular-nums text-xs text-slate-400">
+              {top50TrendingPodcasts.length} ranked
+            </span>
+          </div>
+
+          {top50TrendingPodcasts.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-400">
+              No podcasts published yet. Create a Podcast from My Channels or Discover to enter the Top 50.
+            </div>
+          ) : (
+            <div className="divide-y divide-emerald-500/10">
+              {top50TrendingPodcasts.map((pod, idx) => {
+                const gained7d = getPodcastLast7DaysPlays(pod, nowMs);
+                return (
+                  <div
+                    key={pod.id}
+                    className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-emerald-500/5"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <span
+                        className={`font-mono tabular-nums text-sm font-bold w-8 shrink-0 ${
+                          idx < 3 ? 'text-emerald-300' : 'text-slate-400'
+                        }`}
+                      >
+                        #{idx + 1}
+                      </span>
+                      <SongCoverArt
+                        coverImageURL={pod.coverImageURL}
+                        alt={pod.title}
+                        className="w-10 h-10 rounded-md"
+                        iconClassName="w-4 h-4"
+                      />
+                      <div className="min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => onOpenPodcast(pod)}
+                          className="font-display font-semibold text-sm text-white hover:text-emerald-300 hover:underline truncate block text-left cursor-pointer"
+                        >
+                          {pod.title}
+                        </button>
+                        <div className="text-xs text-slate-400 truncate">
+                          Hosted by {pod.ownerName} · {pod.category} · {pod.episodeCount}{' '}
+                          {pod.episodeCount === 1 ? 'episode' : 'episodes'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-4 shrink-0">
+                      <div className="text-right font-mono tabular-nums">
+                        <div className="text-xs font-semibold text-emerald-300">
+                          +{gained7d.toLocaleString()} (7d)
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {pod.totalPlays.toLocaleString()} total plays
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenPodcast(pod)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg rds-emerald-material text-slate-950 text-xs font-semibold hover:brightness-110 cursor-pointer transition"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Episodes
                       </button>
                     </div>
                   </div>

@@ -15,6 +15,7 @@ export const AD_BREAK_DURATION_OPTIONS: { value: AdBreakDurationSeconds; label: 
 ];
 
 export const MAX_AD_DURATION_SECONDS = 30;
+export const MAX_INTRO_DURATION_SECONDS = 30;
 export const MAX_WAV_DURATION_SECONDS = 20;
 export const MIN_SONG_DURATION_SECONDS = 60;
 
@@ -106,6 +107,47 @@ export function getTrendingTop30Songs(
   return getTrendingTopNSongs(publicSongs, 30, nowMs);
 }
 
+export function getPodcastLast7DaysPlays(podcast: Podcast, nowMs = Date.now()): number {
+  const map = podcast.recentPlaysByDay;
+  if (!map || typeof map !== 'object') return 0;
+  let total = 0;
+  for (let d = 0; d < 7; d++) {
+    const key = getUtcDateKey(nowMs - d * 86_400_000);
+    const val = Number(map[key] || 0);
+    if (Number.isFinite(val) && val > 0) {
+      total += val;
+    }
+  }
+  return total;
+}
+
+export function getTrendingTopNPodcasts(
+  podcasts: Podcast[],
+  limit = 50,
+  nowMs = Date.now()
+): Podcast[] {
+  return [...podcasts]
+    .map((podcast) => ({
+      podcast,
+      plays7d: getPodcastLast7DaysPlays(podcast, nowMs),
+    }))
+    .sort((a, b) => {
+      if (b.plays7d !== a.plays7d) return b.plays7d - a.plays7d;
+      if (b.podcast.totalPlays !== a.podcast.totalPlays) {
+        return b.podcast.totalPlays - a.podcast.totalPlays;
+      }
+      if (b.podcast.episodeCount !== a.podcast.episodeCount) {
+        return b.podcast.episodeCount - a.podcast.episodeCount;
+      }
+      if (b.podcast.createdAtMs !== a.podcast.createdAtMs) {
+        return b.podcast.createdAtMs - a.podcast.createdAtMs;
+      }
+      return a.podcast.id.localeCompare(b.podcast.id);
+    })
+    .slice(0, limit)
+    .map((entry) => entry.podcast);
+}
+
 export const PODCAST_CATEGORIES = [
   'Talk & Culture',
   'Music & Production',
@@ -165,6 +207,13 @@ export interface RadioChannel {
   totalPlays: number;
   songCount: number;
   talkCount: number;
+  introEnabled?: boolean;
+  introId?: string;
+  introTitle?: string;
+  introFileName?: string;
+  introMimeType?: string;
+  introDurationSeconds?: number;
+  introChunkCount?: number;
   isStarterDemo?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
@@ -200,6 +249,7 @@ export interface Podcast {
   coverImageURL?: string;
   episodeCount: number;
   totalPlays: number;
+  recentPlaysByDay?: Record<string, number>;
   isStarterDemo?: boolean;
   createdAtMs: number;
   updatedAtMs: number;

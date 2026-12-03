@@ -112,7 +112,9 @@ service cloud.firestore {
           'id', 'ownerId', 'ownerName', 'name', 'tagline', 'genre', 'frequency',
           'coverType', 'coverImageURL', 'isPublic', 'layoutPattern', 'songSourceMode',
           'adsActive', 'adBreakSeconds', 'adSelectionMode', 'selectedAdIds',
-          'activeListeners', 'totalPlays', 'songCount', 'talkCount', 'createdAt', 'updatedAt'
+          'activeListeners', 'totalPlays', 'songCount', 'talkCount',
+          'introEnabled', 'introId', 'introTitle', 'introFileName', 'introMimeType',
+          'introDurationSeconds', 'introChunkCount', 'createdAt', 'updatedAt'
         ])
         && data.id is string
         && data.id == channelId
@@ -157,6 +159,13 @@ service cloud.firestore {
         && data.songCount >= 0
         && data.talkCount is int
         && data.talkCount >= 0
+        && (!('introEnabled' in data) || data.introEnabled is bool)
+        && (!('introId' in data) || (data.introId is string && data.introId.size() <= 128))
+        && (!('introTitle' in data) || (data.introTitle is string && data.introTitle.size() <= 100))
+        && (!('introFileName' in data) || (data.introFileName is string && data.introFileName.size() <= 140))
+        && (!('introMimeType' in data) || (data.introMimeType is string && data.introMimeType.size() <= 40))
+        && (!('introDurationSeconds' in data) || (data.introDurationSeconds is number && data.introDurationSeconds >= 0 && data.introDurationSeconds <= 30))
+        && (!('introChunkCount' in data) || (data.introChunkCount is int && data.introChunkCount >= 0 && data.introChunkCount <= 150))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -414,7 +423,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'id', 'ownerId', 'ownerName', 'ownerPhotoURL', 'title', 'description',
-          'category', 'coverImageURL', 'episodeCount', 'totalPlays', 'createdAt', 'updatedAt'
+          'category', 'coverImageURL', 'episodeCount', 'totalPlays', 'recentPlaysByDay',
+          'createdAt', 'updatedAt'
         ])
         && data.id is string
         && data.id == podcastId
@@ -436,8 +446,25 @@ service cloud.firestore {
         && data.episodeCount >= 0
         && data.totalPlays is int
         && data.totalPlays >= 0
+        && (!('recentPlaysByDay' in data) || (data.recentPlaysByDay is map && data.recentPlaysByDay.size() <= 14))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidIntroChunk(data, channelId) {
+      return data.keys().hasAll(['introId', 'channelId', 'ownerId', 'isReadablePublic', 'index', 'dataBase64'])
+        && data.keys().hasOnly(['introId', 'channelId', 'ownerId', 'isReadablePublic', 'index', 'dataBase64'])
+        && isValidId(data.introId)
+        && data.channelId is string
+        && data.channelId == channelId
+        && isValidId(data.ownerId)
+        && data.isReadablePublic is bool
+        && data.index is int
+        && data.index >= 0
+        && data.index < 150
+        && data.dataBase64 is string
+        && data.dataBase64.size() >= 1
+        && data.dataBase64.size() <= 800000;
     }
 
     function isValidPodcastEpisode(data, podcastId, episodeId) {
@@ -753,6 +780,11 @@ service cloud.firestore {
             ])
             && (!('adBreakSeconds' in incoming().diff(existing()).affectedKeys()) || incoming().adBreakSeconds in [60, 180, 300])
             && (isDompinator() || (isOwner(existing().ownerId) && isNotBanned())))
+          || (incoming().diff(existing()).affectedKeys().hasOnly([
+              'introEnabled', 'introId', 'introTitle', 'introFileName', 'introMimeType',
+              'introDurationSeconds', 'introChunkCount', 'updatedAt'
+            ])
+            && (isDompinator() || (isOwner(existing().ownerId) && isNotBanned())))
           || (incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
               && incoming().totalPlays == 0
               && isDompinator())
@@ -868,6 +900,37 @@ service cloud.firestore {
           && isValidId(messageId)
           && (isOwner(existing().senderId) || isChannelOwner(channelId) || isDompinator());
       }
+
+      // Radio Channel Join Intro Audio Chunks
+      match /introChunks/{chunkId} {
+        allow get: if isValidId(channelId) && isValidId(chunkId) && (
+          isKnownPublicChannel(channelId)
+          || isChannelOwner(channelId)
+          || isDompinator()
+        );
+        allow list: if resource.data.isReadablePublic == true
+          || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+          || isDompinator();
+        allow create: if isSignedIn()
+          && isNotBanned()
+          && isValidId(channelId)
+          && isValidId(chunkId)
+          && isValidIntroChunk(incoming(), channelId)
+          && incoming().ownerId == request.auth.uid
+          && isChannelOwner(channelId);
+        allow update: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(chunkId)
+          && isValidIntroChunk(incoming(), channelId)
+          && (isChannelOwner(channelId) || isDompinator())
+          && incoming().ownerId == existing().ownerId
+          && incoming().channelId == existing().channelId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isReadablePublic']);
+        allow delete: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(chunkId)
+          && (isChannelOwner(channelId) || isDompinator());
+      }
     }
 
     // Podcasts & Episodes (Sound File Upload or Browser Mic Recording)
@@ -903,9 +966,16 @@ service cloud.firestore {
               incoming().episodeCount == existing().episodeCount + 1
               || (incoming().episodeCount == existing().episodeCount - 1 && incoming().episodeCount >= 0)
             ))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'recentPlaysByDay', 'updatedAt'])
+            && incoming().totalPlays == 0
+            && incoming().recentPlaysByDay.size() == 0
+            && isDompinator())
           || (incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
             && incoming().totalPlays == 0
             && isDompinator())
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'recentPlaysByDay', 'updatedAt'])
+            && !isOwner(existing().ownerId)
+            && incoming().totalPlays == existing().totalPlays + 1)
           || (incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
             && !isOwner(existing().ownerId)
             && incoming().totalPlays == existing().totalPlays + 1)
