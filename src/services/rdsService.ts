@@ -138,6 +138,7 @@ function mapUserDoc(uid: string, d: Record<string, unknown>): UserProfile {
     planTier: (d.planTier as PlanTier) || 'standard',
     channelCount: Number(d.channelCount || 0),
     activeAdCount: Number(d.activeAdCount || 0),
+    podcastCount: Number(d.podcastCount || 0),
     totalPlays: Number(d.totalPlays || 0),
     totalStreams: Number(d.totalStreams || 0),
     isBanned: Boolean(d.isBanned),
@@ -283,6 +284,7 @@ export async function ensureUserProfile(
       planTier: 'standard' as PlanTier,
       channelCount: 0,
       activeAdCount: 0,
+      podcastCount: 0,
       totalPlays: 0,
       totalStreams: 0,
       createdAt: serverTimestamp(),
@@ -303,6 +305,7 @@ export async function ensureUserProfile(
       planTier: profileData.planTier,
       channelCount: 0,
       activeAdCount: 0,
+      podcastCount: 0,
       totalPlays: 0,
       totalStreams: 0,
       createdAtMs: Date.now(),
@@ -1820,8 +1823,28 @@ export async function createPodcastShow(
   const cleanDesc = input.description.trim().slice(0, 400);
   const cleanCat = input.category.trim().slice(0, 40) || 'Talk & Culture';
 
+  const userRef = doc(db, 'users', user.uid);
+  const [userSnap, ownedPodsSnap] = await Promise.all([
+    getDoc(userRef),
+    getDocs(query(collection(db, 'podcasts'), where('ownerId', '==', user.uid))),
+  ]);
+
+  const planTier = (userSnap.data()?.planTier as PlanTier) || profile.planTier;
+  const maxPodcasts = planTier === 'pro' ? 3 : 1;
+  const storedCount = Number(userSnap.data()?.podcastCount ?? profile.podcastCount ?? 0);
+  const effectiveUsed = Math.max(storedCount, ownedPodsSnap.size);
+
+  if (effectiveUsed >= maxPodcasts) {
+    throw new Error(
+      planTier === 'pro'
+        ? 'PRO accounts can create up to 3 podcasts maximum.'
+        : 'Standard accounts can create 1 podcast maximum. PRO unlocks up to 3 podcasts.'
+    );
+  }
+
   try {
-    await setDoc(doc(db, 'podcasts', podcastId), {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'podcasts', podcastId), {
       id: podcastId,
       ownerId: user.uid,
       ownerName: profile.username.slice(0, 80),
@@ -1835,6 +1858,11 @@ export async function createPodcastShow(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    batch.update(userRef, {
+      podcastCount: storedCount + 1,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
     return {
       id: podcastId,
       ownerId: user.uid,
@@ -1989,9 +2017,12 @@ export async function deletePodcastEpisode(
 export async function deletePodcastShow(podcast: Podcast): Promise<void> {
   const path = `podcasts/${podcast.id}`;
   try {
-    const epsSnap = await getDocs(
-      query(collection(db, 'podcasts', podcast.id, 'episodes'), where('podcastId', '==', podcast.id))
-    );
+    const [epsSnap, ownerSnap] = await Promise.all([
+      getDocs(
+        query(collection(db, 'podcasts', podcast.id, 'episodes'), where('podcastId', '==', podcast.id))
+      ),
+      getDoc(doc(db, 'users', podcast.ownerId)),
+    ]);
     const delRefs: DocumentReference[] = [];
     for (const epDoc of epsSnap.docs) {
       const cSnap = await getDocs(
@@ -2004,7 +2035,19 @@ export async function deletePodcastShow(podcast: Podcast): Promise<void> {
     if (delRefs.length > 0) {
       await commitDeletesChunked(delRefs);
     }
-    await deleteDoc(doc(db, 'podcasts', podcast.id));
+
+    const finalBatch = writeBatch(db);
+    finalBatch.delete(doc(db, 'podcasts', podcast.id));
+    if (ownerSnap.exists()) {
+      const currentPodcasts = Number(ownerSnap.data()?.podcastCount || 0);
+      if (currentPodcasts > 0) {
+        finalBatch.update(ownerSnap.ref, {
+          podcastCount: currentPodcasts - 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    await finalBatch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

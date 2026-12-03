@@ -123,6 +123,7 @@ export interface UserProfile {
   planTier: PlanTier;
   channelCount: number;
   activeAdCount?: number;
+  podcastCount?: number;
   totalPlays: number;
   totalStreams: number;
   isBanned?: boolean;

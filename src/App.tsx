@@ -1076,6 +1076,11 @@ function RDSAppContent() {
     return podcasts.filter((p) => p.ownerId === syncedViewingProfile.uid);
   }, [syncedViewingProfile, podcasts]);
 
+  const myPodcasts = useMemo(() => {
+    if (!user) return [];
+    return podcasts.filter((p) => p.ownerId === user.uid);
+  }, [podcasts, user?.uid]);
+
   const breadcrumbLabel = dashboardChannel
     ? `My Channels / ${dashboardChannel.name}`
     : undefined;
@@ -1224,6 +1229,7 @@ function RDSAppContent() {
             user={user}
             profile={profile}
             myChannels={myChannels}
+            myPodcasts={myPodcasts}
             showCreateForm={showCreateChannelForm}
             onToggleCreateForm={setShowCreateChannelForm}
             onOpenAuth={() => setAuthModalOpen(true)}
@@ -1231,8 +1237,15 @@ function RDSAppContent() {
               if (!user || !profile) throw new Error('Sign in required.');
               return createRadioChannel(user, profile, input);
             }}
+            onCreatePodcast={async (input) => {
+              if (!user || !profile) throw new Error('Sign in required.');
+              const created = await createPodcastShow(user, profile, input);
+              showNotice(`Created podcast "${created.title}". Add your first episode now!`);
+              return created;
+            }}
             onOpenDashboard={(chId) => setSelectedDashboardChannelId(chId)}
             onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
+            onOpenPodcast={(pod) => setActivePodcastDetail(pod)}
             onTuneIn={(ch) => void handleTuneIn(ch)}
           />
         )}

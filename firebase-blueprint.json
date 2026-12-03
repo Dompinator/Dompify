@@ -52,6 +52,9 @@
         "activeAdCount": {
           "type": "integer"
         },
+        "podcastCount": {
+          "type": "integer"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

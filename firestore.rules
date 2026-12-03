@@ -72,7 +72,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'username', 'displayName', 'photoURL', 'planTier', 'channelCount',
           'totalPlays', 'totalStreams', 'isBanned', 'banMessage', 'banExpiresAtMs',
-          'activeAdCount', 'createdAt', 'updatedAt'
+          'activeAdCount', 'podcastCount', 'createdAt', 'updatedAt'
         ])
         && data.uid is string
         && data.uid == userId
@@ -97,6 +97,7 @@ service cloud.firestore {
         && (!('banMessage' in data) || (data.banMessage is string && data.banMessage.size() <= 500))
         && (!('banExpiresAtMs' in data) || (data.banExpiresAtMs is int && data.banExpiresAtMs >= 0))
         && (!('activeAdCount' in data) || (data.activeAdCount is int && data.activeAdCount >= 0 && data.activeAdCount <= 3))
+        && (!('podcastCount' in data) || (data.podcastCount is int && data.podcastCount >= 0 && data.podcastCount <= 3))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -612,6 +613,7 @@ service cloud.firestore {
         && incoming().totalStreams == 0
         && incoming().planTier == 'standard'
         && (!('activeAdCount' in incoming()) || incoming().activeAdCount == 0)
+        && (!('podcastCount' in incoming()) || incoming().podcastCount == 0)
         && (!('isBanned' in incoming()) || incoming().isBanned == false)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -650,6 +652,12 @@ service cloud.firestore {
               && (
                 (incoming().activeAdCount == existing().get('activeAdCount', 0) + 1 && incoming().activeAdCount <= (existing().planTier == 'pro' ? 3 : 1))
                 || (incoming().activeAdCount == existing().get('activeAdCount', 0) - 1 && incoming().activeAdCount >= 0)
+              ))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['podcastCount', 'updatedAt'])
+              && (isOwner(userId) || isDompinator())
+              && (
+                (incoming().podcastCount == existing().get('podcastCount', 0) + 1 && incoming().podcastCount <= (existing().planTier == 'pro' ? 3 : 1))
+                || (incoming().podcastCount == existing().get('podcastCount', 0) - 1 && incoming().podcastCount >= 0)
               ))
           || (incoming().diff(existing()).affectedKeys().hasOnly(['planTier', 'updatedAt']) && isDompinator())
           || (incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'banMessage', 'banExpiresAtMs', 'updatedAt']) && isDompinator())
@@ -874,7 +882,12 @@ service cloud.firestore {
         && incoming().episodeCount == 0
         && incoming().totalPlays == 0
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('podcastCount', 0)
+          == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('podcastCount', 0) + 1
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('podcastCount', 0)
+          <= (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.planTier == 'pro' ? 3 : 1);
       allow update: if isSignedIn()
         && isValidId(podcastId)
         && isValidPodcast(incoming(), podcastId)
@@ -899,7 +912,14 @@ service cloud.firestore {
         );
       allow delete: if isSignedIn()
         && isValidId(podcastId)
-        && (isOwner(existing().ownerId) || isDompinator());
+        && (isOwner(existing().ownerId) || isDompinator())
+        && (
+          !existsAfter(/databases/$(database)/documents/users/$(existing().ownerId))
+          || (get(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('podcastCount', 0) > 0
+              && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('podcastCount', 0)
+                 == get(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('podcastCount', 0) - 1)
+          || get(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('podcastCount', 0) == 0
+        );
 
       match /episodes/{episodeId} {
         allow get: if isValidId(podcastId) && isValidId(episodeId);
