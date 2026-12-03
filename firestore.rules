@@ -499,10 +499,17 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'banMessage', 'banExpiresAtMs', 'updatedAt'])
               && incoming().isBanned == false
               && incoming().banExpiresAtMs == 0)
-          || (incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
+          || (request.auth.uid != userId
+              && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
               && incoming().totalPlays == existing().totalPlays + 1)
-          || (incoming().diff(existing()).affectedKeys().hasOnly(['totalStreams', 'updatedAt'])
+          || (request.auth.uid != userId
+              && incoming().diff(existing()).affectedKeys().hasOnly(['totalStreams', 'updatedAt'])
               && incoming().totalStreams == existing().totalStreams + 1)
+          // Admin: reset all users' plays + streams to 0
+          || (isDompinator()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'totalStreams', 'updatedAt'])
+              && incoming().totalPlays == 0
+              && incoming().totalStreams == 0)
         );
       allow delete: if isDompinator() && isValidId(userId);
 
@@ -577,10 +584,15 @@ service cloud.firestore {
               'songCount', 'talkCount', 'updatedAt'
             ]))
           || (existing().isPublic == true
+              && request.auth.uid != existing().ownerId
               && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'activeListeners', 'updatedAt'])
               && incoming().totalPlays >= existing().totalPlays
               && incoming().totalPlays <= existing().totalPlays + 1
               && incoming().activeListeners >= 0)
+          // Admin: reset all station plays to 0
+          || (isDompinator()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
+              && incoming().totalPlays == 0)
         );
       allow delete: if isSignedIn()
         && isValidId(channelId)
@@ -699,9 +711,15 @@ service cloud.firestore {
         && (
           ((isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artistOrHost', 'visibility', 'channelIsPublic', 'coverImageURL', 'durationSeconds', 'updatedAt']))
+          // Listening to your own song never counts as a stream
           || ((existing().visibility == 'public' || existing().channelIsPublic == true)
+              && request.auth.uid != existing().ownerId
               && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
               && incoming().playCount == existing().playCount + 1)
+          // Admin: reset all streams to 0
+          || (isDompinator()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
+              && incoming().playCount == 0)
         );
       allow delete: if isSignedIn()
         && isValidId(trackId)
@@ -794,8 +812,13 @@ service cloud.firestore {
                 && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0) >= 0)
             ))
           || (existing().isActive == true
+              && request.auth.uid != existing().ownerId
               && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
               && incoming().playCount == existing().playCount + 1)
+          // Admin: reset all AD plays to 0
+          || (isDompinator()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
+              && incoming().playCount == 0)
         );
       allow delete: if isSignedIn()
         && isValidId(adId)

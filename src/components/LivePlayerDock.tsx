@@ -225,7 +225,7 @@ export function LivePlayerDock({
         Number.isFinite(audio.duration) &&
         expected < audio.duration - 3 &&
         ((audio.currentTime < audio.duration - 3 &&
-          Math.abs(audio.currentTime - expected) > 4.0) ||
+          Math.abs(audio.currentTime - expected) > 1.5) ||
           (audio.ended && expected < audio.duration - 1))
       ) {
         audio.currentTime = expected;
