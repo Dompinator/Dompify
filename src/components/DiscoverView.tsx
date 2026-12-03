@@ -25,6 +25,7 @@ interface DiscoverViewProps {
   onToggleFavorite: (channel: RadioChannel) => void;
   onOpenChannelMenu: (channel: RadioChannel) => void;
   onRequestDeleteChannel?: (channel: RadioChannel) => void;
+  onRequestResetStats?: () => void;
   onOpenUserProfile: (user: UserProfile) => void;
   onPlayPodcast: (podcast: Podcast) => void;
   onCreateChannelClick: () => void;
@@ -46,6 +47,7 @@ export function DiscoverView({
   onToggleFavorite,
   onOpenChannelMenu,
   onRequestDeleteChannel,
+  onRequestResetStats,
   onOpenUserProfile,
   onPlayPodcast,
   onCreateChannelClick,
@@ -140,6 +142,15 @@ export function DiscoverView({
             >
               Open Song Browser
             </button>
+            {viewerIsDompinator && onRequestResetStats && (
+              <button
+                type="button"
+                onClick={onRequestResetStats}
+                className="px-5 py-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-300 font-medium text-sm hover:border-red-400/70 transition whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Admin: Reset All Plays &amp; Streams
+              </button>
+            )}
           </div>
         </div>
       </section>

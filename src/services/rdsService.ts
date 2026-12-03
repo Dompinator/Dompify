@@ -1274,9 +1274,25 @@ export async function removePlaylistItemFromChannel(
   }
 }
 
+export type PlayCountResult = {
+  counted: boolean;
+  cooldownRemainingMs: number;
+  /** True when nothing was counted because the listener owns the content. */
+  ownContent?: boolean;
+};
+
+/** Listening to your own songs / stations / ADS never counts as a play or stream. */
+function isOwnContent(ownerId: string | undefined | null): boolean {
+  const uid = auth.currentUser?.uid;
+  return Boolean(uid && ownerId && uid === ownerId);
+}
+
 export async function recordChannelPlayWithCooldown(
   channel: RadioChannel
-): Promise<{ counted: boolean; cooldownRemainingMs: number }> {
+): Promise<PlayCountResult> {
+  if (isOwnContent(channel.ownerId)) {
+    return { counted: false, cooldownRemainingMs: 0, ownContent: true };
+  }
   const remaining = getChannelCooldownRemainingMs(channel.id);
   if (!canCountChannelPlay(channel.id)) {
     return { counted: false, cooldownRemainingMs: remaining };
@@ -1302,7 +1318,10 @@ export async function recordChannelPlayWithCooldown(
 
 export async function recordPodcastPlayWithCooldown(
   podcast: Podcast
-): Promise<{ counted: boolean; cooldownRemainingMs: number }> {
+): Promise<PlayCountResult> {
+  if (isOwnContent(podcast.ownerId)) {
+    return { counted: false, cooldownRemainingMs: 0, ownContent: true };
+  }
   const remaining = getChannelCooldownRemainingMs(podcast.id);
   if (!canCountChannelPlay(podcast.id)) {
     return { counted: false, cooldownRemainingMs: remaining };
@@ -1324,7 +1343,10 @@ export async function recordPodcastPlayWithCooldown(
 
 export async function recordTrackStreamWithCooldown(
   track: AudioTrack
-): Promise<{ counted: boolean; cooldownRemainingMs: number }> {
+): Promise<PlayCountResult> {
+  if (isOwnContent(track.ownerId)) {
+    return { counted: false, cooldownRemainingMs: 0, ownContent: true };
+  }
   const remaining = getTrackCooldownRemainingMs(track.id);
   if (!canCountTrackStream(track.id)) {
     return { counted: false, cooldownRemainingMs: remaining };
@@ -1884,6 +1906,7 @@ export async function deleteAudioAd(ad: AudioAd): Promise<void> {
 }
 
 export async function recordAdStreamWithCooldown(ad: AudioAd): Promise<void> {
+  if (isOwnContent(ad.ownerId)) return;
   if (!canCountTrackStream(ad.id)) return;
   markTrackStreamed(ad.id);
   if (auth.currentUser && ad.isActive) {
@@ -1896,6 +1919,82 @@ export async function recordAdStreamWithCooldown(ad: AudioAd): Promise<void> {
       // Non-fatal counter update
     }
   }
+}
+
+export interface ResetStatsSummary {
+  songs: number;
+  ads: number;
+  stations: number;
+  users: number;
+}
+
+/**
+ * Admin only (Firestore rules enforce this): sets every play / stream counter on the
+ * whole site back to 0. Songs + ADS (playCount), stations (totalPlays) and
+ * users (totalPlays, totalStreams). Only documents that are not already 0 are written.
+ */
+export async function resetAllPlaysAndStreams(): Promise<ResetStatsSummary> {
+  const targets: { ref: DocumentReference; data: Record<string, unknown> }[] = [];
+  const summary: ResetStatsSummary = { songs: 0, ads: 0, stations: 0, users: 0 };
+
+  const [tracksSnap, adsSnap, channelsSnap, usersSnap] = await withTimeout(
+    Promise.all([
+      getDocs(collection(db, 'tracks')),
+      getDocs(collection(db, 'ads')),
+      getDocs(collection(db, 'channels')),
+      getDocs(collection(db, 'users')),
+    ]),
+    60000,
+    'Loading stats'
+  );
+
+  for (const d of tracksSnap.docs) {
+    if (Number(d.data().playCount || 0) !== 0) {
+      targets.push({ ref: d.ref, data: { playCount: 0 } });
+      summary.songs += 1;
+    }
+  }
+  for (const d of adsSnap.docs) {
+    if (Number(d.data().playCount || 0) !== 0) {
+      targets.push({ ref: d.ref, data: { playCount: 0 } });
+      summary.ads += 1;
+    }
+  }
+  for (const d of channelsSnap.docs) {
+    if (Number(d.data().totalPlays || 0) !== 0) {
+      targets.push({ ref: d.ref, data: { totalPlays: 0 } });
+      summary.stations += 1;
+    }
+  }
+  for (const d of usersSnap.docs) {
+    const data = d.data();
+    if (Number(data.totalPlays || 0) !== 0 || Number(data.totalStreams || 0) !== 0) {
+      targets.push({ ref: d.ref, data: { totalPlays: 0, totalStreams: 0 } });
+      summary.users += 1;
+    }
+  }
+
+  const BATCH_LIMIT = 100;
+  for (let start = 0; start < targets.length; start += BATCH_LIMIT) {
+    const slice = targets.slice(start, start + BATCH_LIMIT);
+    try {
+      const batch = writeBatch(db);
+      for (const t of slice) {
+        batch.update(t.ref, { ...t.data, updatedAt: serverTimestamp() });
+      }
+      await withTimeout(batch.commit(), 60000, 'Resetting stats');
+    } catch {
+      // A batch can be rejected as a whole (e.g. rules access-call limits); retry one by one
+      for (const t of slice) {
+        await withTimeout(
+          updateDoc(t.ref, { ...t.data, updatedAt: serverTimestamp() }),
+          20000,
+          'Resetting stats'
+        );
+      }
+    }
+  }
+  return summary;
 }
 
 export async function addAdToChannel(channel: RadioChannel, ad: AudioAd): Promise<void> {

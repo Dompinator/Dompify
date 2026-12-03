@@ -4,6 +4,7 @@ import { auth, testConnection } from './lib/firebase';
 import { unlockAudioOnGesture } from './lib/audioUnlock';
 import { STARTER_PODCASTS } from './lib/seedData';
 import { adToAudioTrack, computeUniversalSyncState } from './lib/universalSync';
+import { refreshServerClock, syncNow } from './lib/serverClock';
 import {
   addAdToChannel,
   attachPublicTrackToChannel,
@@ -31,6 +32,7 @@ import {
   recordPodcastPlayWithCooldown,
   recordTrackStreamWithCooldown,
   removePlaylistItemFromChannel,
+  resetAllPlaysAndStreams,
   resolveAdAudioSource,
   resolveTrackAudioSource,
   saveLocalFavoriteChannelIds,
@@ -137,6 +139,7 @@ function RDSAppContent() {
     | { kind: 'song'; track: AudioTrack }
     | { kind: 'channel'; channel: RadioChannel }
     | { kind: 'ad'; ad: AudioAd }
+    | { kind: 'reset_stats' }
     | null
   >(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -331,11 +334,19 @@ function RDSAppContent() {
     );
   }, [selectedDashboardChannelId, myChannels, viewerIsDompinator]);
 
-  // Global 24/7 Wall-Clock Tick
+  // Global 24/7 Wall-Clock Tick (uses the shared server-corrected clock so every
+  // listener hears the same moment even if their device clock is off)
   useEffect(() => {
     const id = window.setInterval(() => {
-      setNowMs(Date.now());
+      setNowMs(syncNow());
     }, 500);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Measure this device's clock offset against the server now and every 10 minutes
+  useEffect(() => {
+    void refreshServerClock();
+    const id = window.setInterval(() => void refreshServerClock(), 10 * 60 * 1000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -521,7 +532,7 @@ function RDSAppContent() {
       songs,
       talks,
       channel.layoutPattern,
-      Date.now(),
+      syncNow(),
       channel.id,
       channel.adsActive !== false,
       normalizeAdBreakSeconds(channel.adBreakSeconds),
@@ -541,7 +552,9 @@ function RDSAppContent() {
     setIsPlaying(true);
 
     const playRes = await recordChannelPlayWithCooldown(channel);
-    if (!playRes.counted) {
+    if (playRes.ownContent) {
+      showNotice(`Tuned into ${channel.name} (24/7 synced). Your own station doesn't count as a play.`);
+    } else if (!playRes.counted) {
       const mins = Math.ceil(playRes.cooldownRemainingMs / 60000);
       showNotice(`Tuned into ${channel.name} (24/7 synced). Next Play count in ${mins}m.`);
     } else {
@@ -572,7 +585,9 @@ function RDSAppContent() {
     setIsPlaying(true);
 
     const streamRes = await recordTrackStreamWithCooldown(track);
-    if (!streamRes.counted) {
+    if (streamRes.ownContent) {
+      showNotice(`Playing "${track.title}". Your own songs don't count as streams.`);
+    } else if (!streamRes.counted) {
       const secs = Math.ceil(streamRes.cooldownRemainingMs / 1000);
       showNotice(`Streaming "${track.title}". Next stream count in ${secs}s.`);
     }
@@ -766,6 +781,12 @@ function RDSAppContent() {
           await handleStopPlayback();
         }
         showNotice(`Deleted AD "${ad.title}".`);
+      } else if (confirmModal.kind === 'reset_stats') {
+        if (!viewerIsDompinator) throw new Error('Only the admin can reset plays and streams.');
+        const res = await resetAllPlaysAndStreams();
+        showNotice(
+          `Reset plays & streams: ${res.songs} songs, ${res.stations} stations, ${res.ads} ADS, ${res.users} users.`
+        );
       } else if (confirmModal.kind === 'account') {
         const target = confirmModal.user;
         await permanentlyRemoveAccount(target);
@@ -887,6 +908,7 @@ function RDSAppContent() {
             onToggleFavorite={(ch) => void handleToggleFavoriteChannel(ch)}
             onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
             onRequestDeleteChannel={(ch) => setConfirmModal({ kind: 'channel', channel: ch })}
+            onRequestResetStats={() => setConfirmModal({ kind: 'reset_stats' })}
             onOpenUserProfile={(u) => setViewingProfile(u)}
             onPlayPodcast={(pod) => void handlePlayPodcast(pod)}
             onCreateChannelClick={() => {
@@ -1057,10 +1079,15 @@ function RDSAppContent() {
           if (track.channelId === 'ads' || track.channelId === 'podcast') return;
           const isWav = track.fileName.toLowerCase().endsWith('.wav');
           if (isWav && realDurationSec >= 20) return;
-          setTracksById((prev) => ({
-            ...prev,
-            [track.id]: { ...track, durationSeconds: realDurationSec },
-          }));
+          // On a radio station the schedule is built from these durations, so changing one
+          // only on this device would shift this listener away from everyone else.
+          // In station mode the corrected value reaches everyone through Firestore instead.
+          if (playback?.mode !== 'channel') {
+            setTracksById((prev) => ({
+              ...prev,
+              [track.id]: { ...track, durationSeconds: realDurationSec },
+            }));
+          }
           if (user && track.ownerId === user.uid) {
             void updateTrackDuration(track.id, realDurationSec);
           }
@@ -1309,7 +1336,9 @@ function RDSAppContent() {
         open={Boolean(confirmModal)}
         busy={confirmBusy}
         title={
-          confirmModal?.kind === 'account'
+          confirmModal?.kind === 'reset_stats'
+            ? 'Reset ALL plays & streams?'
+            : confirmModal?.kind === 'account'
             ? `Permanently Remove "${confirmModal.user.username}"?`
             : confirmModal?.kind === 'channel'
             ? `Delete Radio Station "${confirmModal.channel.name}"?`
@@ -1320,7 +1349,9 @@ function RDSAppContent() {
             : 'Confirm Deletion'
         }
         description={
-          confirmModal?.kind === 'account'
+          confirmModal?.kind === 'reset_stats'
+            ? 'This sets every song stream, station play, AD play, and every user\'s total plays and streams back to 0 for the whole site. This cannot be undone.'
+            : confirmModal?.kind === 'account'
             ? `This permanently deletes @${confirmModal.user.username}'s account, profile, radio stations, uploaded songs, ADS, and audio data from the server and website. This action cannot be undone.`
             : confirmModal?.kind === 'channel'
             ? `This permanently deletes the radio station "${confirmModal.channel.name}" (${confirmModal.channel.frequency}), frees its FM frequency, and removes its private segments from the server.`
@@ -1331,7 +1362,9 @@ function RDSAppContent() {
             : ''
         }
         confirmLabel={
-          confirmModal?.kind === 'account'
+          confirmModal?.kind === 'reset_stats'
+            ? 'Reset Everything to 0'
+            : confirmModal?.kind === 'account'
             ? 'Yes, Remove Account'
             : confirmModal?.kind === 'channel'
             ? 'Delete Radio Station'
