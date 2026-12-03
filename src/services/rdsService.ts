@@ -222,6 +222,19 @@ export async function ensureUserProfile(
     const snap = await getDoc(ref);
     if (snap.exists()) {
       const d = snap.data();
+      if (user.email?.toLowerCase() === 'codompic@gmail.com' && user.emailVerified) {
+        try {
+          const domResSnap = await getDoc(doc(db, 'usernames', 'dompinator'));
+          if (!domResSnap.exists() || domResSnap.data()?.uid !== user.uid) {
+            await setDoc(doc(db, 'usernames', 'dompinator'), {
+              uid: user.uid,
+              username: String(d.username || 'Dompinator').slice(0, 32),
+            });
+          }
+        } catch {
+          // Non-fatal username reservation sync
+        }
+      }
       if (!d.username || d.totalPlays === undefined || d.totalStreams === undefined) {
         const candidate = sanitizeUsername(
           String(d.username || d.displayName || user.email?.split('@')[0] || `rds_${user.uid.slice(0, 6)}`)
@@ -840,11 +853,13 @@ async function commitDeletesChunked(refs: DocumentReference[]): Promise<void> {
 }
 
 async function commitUpdatesChunked(
-  items: Array<{ ref: DocumentReference; data: Record<string, unknown> }>
+  items: Array<{ ref: DocumentReference; data: Record<string, unknown> }>,
+  batchSize = SAFE_BATCH_LIMIT
 ): Promise<void> {
-  for (let start = 0; start < items.length; start += SAFE_BATCH_LIMIT) {
+  const step = Math.max(1, Math.min(SAFE_BATCH_LIMIT, batchSize));
+  for (let start = 0; start < items.length; start += step) {
     const batch = writeBatch(db);
-    const slice = items.slice(start, start + SAFE_BATCH_LIMIT);
+    const slice = items.slice(start, start + step);
     for (const item of slice) {
       batch.update(item.ref, item.data);
     }
@@ -2226,6 +2241,27 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
 const CURRENT_STATS_RESET_EPOCH = 1;
 let activeStatsResetPromise: Promise<boolean> | null = null;
 
+async function commitStatsResetsSafe(
+  items: Array<{ ref: DocumentReference; data: Record<string, unknown> }>,
+  pathLabel: string
+): Promise<void> {
+  const step = 4;
+  for (let start = 0; start < items.length; start += step) {
+    const slice = items.slice(start, start + step);
+    try {
+      await commitUpdatesChunked(slice, step);
+    } catch {
+      for (const item of slice) {
+        try {
+          await updateDoc(item.ref, item.data);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `${pathLabel}/${item.ref.id}`);
+        }
+      }
+    }
+  }
+}
+
 export async function resetAllPlaysAndStreams(
   actorProfile: UserProfile | null,
   actorUser: User | null
@@ -2234,67 +2270,104 @@ export async function resetAllPlaysAndStreams(
     throw new Error('Only Dompinator can reset all plays and streams.');
   }
 
-  const [usersSnap, channelsSnap, tracksSnap, adsSnap] = await Promise.all([
-    getDocs(collection(db, 'users')),
-    getDocs(collection(db, 'channels')),
-    getDocs(collection(db, 'tracks')),
-    getDocs(collection(db, 'ads')),
-  ]);
+  let currentOp: OperationType = OperationType.LIST;
+  let currentPath = 'users';
 
-  const updates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
+  try {
+    currentOp = OperationType.LIST;
+    currentPath = 'users';
+    const usersSnap = await getDocs(collection(db, 'users'));
+    currentPath = 'channels';
+    const channelsSnap = await getDocs(collection(db, 'channels'));
+    currentPath = 'tracks';
+    const tracksSnap = await getDocs(collection(db, 'tracks'));
+    currentPath = 'ads';
+    const adsSnap = await getDocs(collection(db, 'ads'));
 
-  for (const uDoc of usersSnap.docs) {
-    const d = uDoc.data();
-    if (Number(d.totalPlays || 0) !== 0 || Number(d.totalStreams || 0) !== 0) {
-      updates.push({
-        ref: uDoc.ref,
-        data: { totalPlays: 0, totalStreams: 0, updatedAt: serverTimestamp() },
-      });
+    const userUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
+    const channelUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
+    const trackUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
+    const adUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
+
+    for (const uDoc of usersSnap.docs) {
+      const d = uDoc.data();
+      if (Number(d.totalPlays || 0) !== 0 || Number(d.totalStreams || 0) !== 0) {
+        userUpdates.push({
+          ref: uDoc.ref,
+          data: { totalPlays: 0, totalStreams: 0, updatedAt: serverTimestamp() },
+        });
+      }
     }
-  }
 
-  for (const cDoc of channelsSnap.docs) {
-    const d = cDoc.data();
-    if (Number(d.totalPlays || 0) !== 0) {
-      updates.push({
-        ref: cDoc.ref,
-        data: { totalPlays: 0, updatedAt: serverTimestamp() },
-      });
+    // Put the signed-in Dompinator's own profile doc first
+    userUpdates.sort((a, b) =>
+      a.ref.id === actorUser.uid ? -1 : b.ref.id === actorUser.uid ? 1 : 0
+    );
+
+    for (const cDoc of channelsSnap.docs) {
+      const d = cDoc.data();
+      if (Number(d.totalPlays || 0) !== 0) {
+        channelUpdates.push({
+          ref: cDoc.ref,
+          data: { totalPlays: 0, updatedAt: serverTimestamp() },
+        });
+      }
     }
-  }
 
-  for (const tDoc of tracksSnap.docs) {
-    const d = tDoc.data();
-    const recent = d.recentStreamsByDay as Record<string, unknown> | undefined;
-    if (Number(d.playCount || 0) !== 0 || (recent && Object.keys(recent).length > 0)) {
-      updates.push({
-        ref: tDoc.ref,
-        data: { playCount: 0, recentStreamsByDay: {}, updatedAt: serverTimestamp() },
-      });
+    for (const tDoc of tracksSnap.docs) {
+      const d = tDoc.data();
+      const recent = d.recentStreamsByDay as Record<string, unknown> | undefined;
+      if (Number(d.playCount || 0) !== 0 || (recent && Object.keys(recent).length > 0)) {
+        trackUpdates.push({
+          ref: tDoc.ref,
+          data: { playCount: 0, recentStreamsByDay: {}, updatedAt: serverTimestamp() },
+        });
+      }
     }
-  }
 
-  for (const aDoc of adsSnap.docs) {
-    const d = aDoc.data();
-    if (Number(d.playCount || 0) !== 0) {
-      updates.push({
-        ref: aDoc.ref,
-        data: { playCount: 0, updatedAt: serverTimestamp() },
-      });
+    for (const aDoc of adsSnap.docs) {
+      const d = aDoc.data();
+      if (Number(d.playCount || 0) !== 0) {
+        adUpdates.push({
+          ref: aDoc.ref,
+          data: { playCount: 0, updatedAt: serverTimestamp() },
+        });
+      }
     }
+
+    currentOp = OperationType.UPDATE;
+    if (userUpdates.length > 0) {
+      currentPath = 'users';
+      await commitStatsResetsSafe(userUpdates, 'users');
+    }
+    if (channelUpdates.length > 0) {
+      currentPath = 'channels';
+      await commitStatsResetsSafe(channelUpdates, 'channels');
+    }
+    if (trackUpdates.length > 0) {
+      currentPath = 'tracks';
+      await commitStatsResetsSafe(trackUpdates, 'tracks');
+    }
+    if (adUpdates.length > 0) {
+      currentPath = 'ads';
+      await commitStatsResetsSafe(adUpdates, 'ads');
+    }
+
+    currentOp = OperationType.WRITE;
+    currentPath = 'appState/statsReset';
+    await setDoc(doc(db, 'appState', 'statsReset'), {
+      epoch: CURRENT_STATS_RESET_EPOCH,
+      resetBy: actorUser.uid,
+      resetAt: serverTimestamp(),
+    });
+
+    clearAllCooldowns();
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('{')) {
+      throw error;
+    }
+    handleFirestoreError(error, currentOp, currentPath);
   }
-
-  if (updates.length > 0) {
-    await commitUpdatesChunked(updates);
-  }
-
-  await setDoc(doc(db, 'appState', 'statsReset'), {
-    epoch: CURRENT_STATS_RESET_EPOCH,
-    resetBy: actorUser.uid,
-    resetAt: serverTimestamp(),
-  });
-
-  clearAllCooldowns();
 }
 
 export async function ensureGlobalStatsResetOnce(

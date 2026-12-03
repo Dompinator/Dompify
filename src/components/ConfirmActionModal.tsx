@@ -18,9 +18,17 @@ function formatActionError(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.startsWith('{')) {
     try {
-      const parsed = JSON.parse(trimmed) as { error?: string; path?: string };
+      const parsed = JSON.parse(trimmed) as {
+        error?: string;
+        path?: string;
+        authInfo?: { email?: string | null; emailVerified?: boolean | null };
+      };
       if (parsed.error) {
-        return parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
+        const base = parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
+        if (parsed.error.toLowerCase().includes('permission') && parsed.authInfo?.emailVerified === false) {
+          return `${base} — Note: your email sign-in is unverified. Sign in with "Continue with Google" using codompic@gmail.com to authorize Dompinator admin actions.`;
+        }
+        return base;
       }
     } catch {
       // Fall back to raw message
