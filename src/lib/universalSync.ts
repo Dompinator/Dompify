@@ -48,7 +48,7 @@ export function adToAudioTrack(ad: AudioAd): AudioTrack {
     ownerId: ad.ownerId,
     ownerName: ad.ownerName,
     channelId: 'ads',
-    channelName: 'RDS Ad Break',
+    channelName: 'Dompify Ad Break',
     channelIsPublic: true,
     kind: 'talk',
     title: ad.title,

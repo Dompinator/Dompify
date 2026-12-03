@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { AlertCircle, Lock, Mail, User as UserIcon, X } from 'lucide-react';
-import { RDSLogo } from './HexShieldArt';
+import { DompifyLogo } from './HexShieldArt';
 
 interface AuthModalProps {
   open: boolean;
@@ -92,13 +92,13 @@ export function AuthModal({
         </button>
 
         <div className="flex items-center gap-3">
-          <RDSLogo size={38} />
+          <DompifyLogo size={38} />
           <div>
             <h2 className="font-display text-xl font-bold text-white">
-              {mode === 'signin' ? 'Sign In to RDS' : 'Create RDS Account'}
+              {mode === 'signin' ? 'Sign In to Dompify' : 'Create Dompify Account'}
             </h2>
             <p className="text-xs text-slate-400">
-              DompicRadioSystem · Broadcaster &amp; Listener Access
+              Dompify · Broadcaster &amp; Listener Access
             </p>
           </div>
         </div>

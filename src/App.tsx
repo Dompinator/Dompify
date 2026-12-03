@@ -4,7 +4,6 @@ import { auth, testConnection } from './lib/firebase';
 import { unlockAudioOnGesture } from './lib/audioUnlock';
 import { STARTER_PODCASTS } from './lib/seedData';
 import { adToAudioTrack, computeUniversalSyncState } from './lib/universalSync';
-import { refreshServerClock, syncNow } from './lib/serverClock';
 import {
   addAdToChannel,
   attachPublicTrackToChannel,
@@ -20,6 +19,7 @@ import {
   deleteAudioTrack,
   deleteRadioChannel,
   dismissUserWarning,
+  ensureGlobalStatsResetOnce,
   ensureUserProfile,
   isDompinatorAccount,
   isUserCurrentlyBanned,
@@ -66,6 +66,7 @@ import {
   uploadSongToProfile,
 } from './services/rdsService';
 import {
+  getTrendingTop30Songs,
   normalizeAdBreakSeconds,
   type AudioAd,
   type AudioTrack,
@@ -143,6 +144,7 @@ function RDSAppContent() {
     | null
   >(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
   // Playback state
   const [playback, setPlayback] = useState<ActivePlayback | null>(null);
@@ -151,6 +153,7 @@ function RDSAppContent() {
   const activeChannelRef = useRef<RadioChannel | null>(null);
   const lastLoadedTrackIdRef = useRef<string | null>(null);
   const clearedExpiredBanRef = useRef<string | null>(null);
+  const statsResetCheckedRef = useRef<string | null>(null);
 
   useEffect(() => {
     void testConnection();
@@ -245,6 +248,24 @@ function RDSAppContent() {
 
   const viewerIsDompinator = isDompinatorAccount(profile, user);
 
+  useEffect(() => {
+    if (!user || !profile || !viewerIsDompinator) return;
+    if (statsResetCheckedRef.current === user.uid) return;
+    statsResetCheckedRef.current = user.uid;
+    void ensureGlobalStatsResetOnce(profile, user).then((didReset) => {
+      if (didReset) {
+        setTracksById((prev) => {
+          const next: Record<string, AudioTrack> = {};
+          for (const [id, t] of Object.entries(prev)) {
+            next[id] = { ...t, playCount: 0, recentStreamsByDay: {} };
+          }
+          return next;
+        });
+        showNotice('All plays and streams across Dompify have been reset to 0.');
+      }
+    });
+  }, [user, profile, viewerIsDompinator]);
+
   // Subscribe to songs & ADS for whichever profile modal is open
   useEffect(() => {
     if (!viewingProfile) {
@@ -286,6 +307,10 @@ function RDSAppContent() {
 
   const publicChannels = firestorePublicChannels;
   const publicSongs = firestorePublicSongs;
+  const trendingTop30Songs = useMemo(
+    () => getTrendingTop30Songs(publicSongs, nowMs),
+    [publicSongs, nowMs]
+  );
 
   const channelSubTargets = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -334,19 +359,11 @@ function RDSAppContent() {
     );
   }, [selectedDashboardChannelId, myChannels, viewerIsDompinator]);
 
-  // Global 24/7 Wall-Clock Tick (uses the shared server-corrected clock so every
-  // listener hears the same moment even if their device clock is off)
+  // Global 24/7 Wall-Clock Tick
   useEffect(() => {
     const id = window.setInterval(() => {
-      setNowMs(syncNow());
+      setNowMs(Date.now());
     }, 500);
-    return () => window.clearInterval(id);
-  }, []);
-
-  // Measure this device's clock offset against the server now and every 10 minutes
-  useEffect(() => {
-    void refreshServerClock();
-    const id = window.setInterval(() => void refreshServerClock(), 10 * 60 * 1000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -388,10 +405,12 @@ function RDSAppContent() {
     const items = (channelPlaylists[ch.id] || []).filter(
       (it) => it.isActive !== false
     );
-    const songs = items
+    const playlistSongs = items
       .filter((it) => it.kind === 'song')
       .map((it) => tracksById[it.trackId])
       .filter(Boolean);
+    const songs =
+      ch.songSourceMode === 'trending' ? trendingTop30Songs : playlistSongs;
     const talks = items
       .filter((it) => it.kind === 'talk')
       .map((it) => tracksById[it.trackId])
@@ -482,6 +501,7 @@ function RDSAppContent() {
     myChannels,
     channelPlaylists,
     tracksById,
+    trendingTop30Songs,
     activeAds,
     isPlaying,
   ]);
@@ -491,6 +511,18 @@ function RDSAppContent() {
     window.setTimeout(() => {
       setToastMsg((curr) => (curr === msg ? null : curr));
     }, 4500);
+  };
+
+  const openConfirmModal = (
+    next:
+      | { kind: 'account'; user: UserProfile }
+      | { kind: 'song'; track: AudioTrack }
+      | { kind: 'channel'; channel: RadioChannel }
+      | { kind: 'ad'; ad: AudioAd }
+      | { kind: 'reset_stats' }
+  ) => {
+    setConfirmError(null);
+    setConfirmModal(next);
   };
 
   const handleSignOut = async () => {
@@ -514,10 +546,12 @@ function RDSAppContent() {
     const items = (channelPlaylists[channel.id] || []).filter(
       (it) => it.isActive !== false
     );
-    const songs = items
+    const playlistSongs = items
       .filter((it) => it.kind === 'song')
       .map((it) => tracksById[it.trackId])
       .filter(Boolean);
+    const songs =
+      channel.songSourceMode === 'trending' ? trendingTop30Songs : playlistSongs;
     const talks = items
       .filter((it) => it.kind === 'talk')
       .map((it) => tracksById[it.trackId])
@@ -532,7 +566,7 @@ function RDSAppContent() {
       songs,
       talks,
       channel.layoutPattern,
-      syncNow(),
+      Date.now(),
       channel.id,
       channel.adsActive !== false,
       normalizeAdBreakSeconds(channel.adBreakSeconds),
@@ -552,8 +586,8 @@ function RDSAppContent() {
     setIsPlaying(true);
 
     const playRes = await recordChannelPlayWithCooldown(channel);
-    if (playRes.ownContent) {
-      showNotice(`Tuned into ${channel.name} (24/7 synced). Your own station doesn't count as a play.`);
+    if (playRes.isSelfOwned) {
+      showNotice(`Tuned into ${channel.name} (24/7 synced · own radio plays are not counted).`);
     } else if (!playRes.counted) {
       const mins = Math.ceil(playRes.cooldownRemainingMs / 60000);
       showNotice(`Tuned into ${channel.name} (24/7 synced). Next Play count in ${mins}m.`);
@@ -585,8 +619,8 @@ function RDSAppContent() {
     setIsPlaying(true);
 
     const streamRes = await recordTrackStreamWithCooldown(track);
-    if (streamRes.ownContent) {
-      showNotice(`Playing "${track.title}". Your own songs don't count as streams.`);
+    if (streamRes.isSelfOwned) {
+      showNotice(`Streaming "${track.title}" (own song streams are not counted).`);
     } else if (!streamRes.counted) {
       const secs = Math.ceil(streamRes.cooldownRemainingMs / 1000);
       showNotice(`Streaming "${track.title}". Next stream count in ${secs}s.`);
@@ -692,7 +726,7 @@ function RDSAppContent() {
       ownerId: podcast.ownerId,
       ownerName: podcast.ownerUsername,
       channelId: 'podcast',
-      channelName: 'RDS Podcast',
+      channelName: 'Dompify Podcast',
       channelIsPublic: true,
       kind: 'talk',
       title: podcast.title,
@@ -745,6 +779,17 @@ function RDSAppContent() {
   const handleConfirmDelete = async () => {
     if (!confirmModal) return;
     setConfirmBusy(true);
+    setConfirmError(null);
+    const safeStop = async () => {
+      try {
+        await handleStopPlayback();
+      } catch {
+        activeChannelRef.current = null;
+        lastLoadedTrackIdRef.current = null;
+        setIsPlaying(false);
+        setPlayback(null);
+      }
+    };
     try {
       if (confirmModal.kind === 'song') {
         const track = confirmModal.track;
@@ -759,7 +804,7 @@ function RDSAppContent() {
           playback?.track?.id === track.id ||
           playback?.syncState?.currentSlot?.track.id === track.id
         ) {
-          await handleStopPlayback();
+          await safeStop();
         }
         showNotice(`Deleted song "${track.title}".`);
       } else if (confirmModal.kind === 'channel') {
@@ -768,7 +813,7 @@ function RDSAppContent() {
         if (activeChannelMenu?.id === channel.id) setActiveChannelMenu(null);
         if (selectedDashboardChannelId === channel.id) setSelectedDashboardChannelId(null);
         if (playback?.mode === 'channel' && playback.channel?.id === channel.id) {
-          await handleStopPlayback();
+          await safeStop();
         }
         showNotice(`Deleted radio station "${channel.name}".`);
       } else if (confirmModal.kind === 'ad') {
@@ -778,15 +823,9 @@ function RDSAppContent() {
           playback?.track?.id === ad.id ||
           playback?.syncState?.currentSlot?.ad?.id === ad.id
         ) {
-          await handleStopPlayback();
+          await safeStop();
         }
         showNotice(`Deleted AD "${ad.title}".`);
-      } else if (confirmModal.kind === 'reset_stats') {
-        if (!viewerIsDompinator) throw new Error('Only the admin can reset plays and streams.');
-        const res = await resetAllPlaysAndStreams();
-        showNotice(
-          `Reset plays & streams: ${res.songs} songs, ${res.stations} stations, ${res.ads} ADS, ${res.users} users.`
-        );
       } else if (confirmModal.kind === 'account') {
         const target = confirmModal.user;
         await permanentlyRemoveAccount(target);
@@ -797,13 +836,26 @@ function RDSAppContent() {
           playback?.channel?.ownerId === target.uid ||
           playback?.track?.ownerId === target.uid
         ) {
-          await handleStopPlayback();
+          await safeStop();
         }
         showNotice(`Permanently removed account "${target.username}" and all its content.`);
+      } else if (confirmModal.kind === 'reset_stats') {
+        await resetAllPlaysAndStreams(profile, user);
+        setTracksById((prev) => {
+          const next: Record<string, AudioTrack> = {};
+          for (const [id, t] of Object.entries(prev)) {
+            next[id] = { ...t, playCount: 0, recentStreamsByDay: {} };
+          }
+          return next;
+        });
+        showNotice('Reset all plays and streams across Dompify to 0.');
       }
       setConfirmModal(null);
+      setConfirmError(null);
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Unable to complete deletion.');
+      const msg = err instanceof Error ? err.message : 'Unable to complete action.';
+      setConfirmError(msg);
+      showNotice(msg);
     } finally {
       setConfirmBusy(false);
     }
@@ -900,6 +952,7 @@ function RDSAppContent() {
             activeAds={activeAds}
             channelPlaylists={channelPlaylists}
             tracksById={tracksById}
+            trendingTop30Songs={trendingTop30Songs}
             activeChannelId={playback?.mode === 'channel' ? playback.channel?.id || null : null}
             favoriteChannelIds={favoriteChannelIds}
             viewerIsDompinator={viewerIsDompinator}
@@ -907,8 +960,7 @@ function RDSAppContent() {
             onTuneIn={(ch) => void handleTuneIn(ch)}
             onToggleFavorite={(ch) => void handleToggleFavoriteChannel(ch)}
             onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
-            onRequestDeleteChannel={(ch) => setConfirmModal({ kind: 'channel', channel: ch })}
-            onRequestResetStats={() => setConfirmModal({ kind: 'reset_stats' })}
+            onRequestDeleteChannel={(ch) => openConfirmModal({ kind: 'channel', channel: ch })}
             onOpenUserProfile={(u) => setViewingProfile(u)}
             onPlayPodcast={(pod) => void handlePlayPodcast(pod)}
             onCreateChannelClick={() => {
@@ -933,7 +985,7 @@ function RDSAppContent() {
             viewerIsDompinator={viewerIsDompinator}
             onPlaySong={(t) => void handlePlaySong(t)}
             onOpenSongMenu={(t) => setActiveSongMenu(t)}
-            onRequestDeleteSong={(t) => setConfirmModal({ kind: 'song', track: t })}
+            onRequestDeleteSong={(t) => openConfirmModal({ kind: 'song', track: t })}
             onAddSongToChannel={async (ch, track) => {
               if (!user) {
                 setAuthModalOpen(true);
@@ -969,7 +1021,7 @@ function RDSAppContent() {
               if (!user || !profile) throw new Error('Sign in required.');
               await createAudioAd(user, profile, file, title, sponsorName, startActive, coverImageURL);
             }}
-            onRequestDeleteAd={(ad) => setConfirmModal({ kind: 'ad', ad })}
+            onRequestDeleteAd={(ad) => openConfirmModal({ kind: 'ad', ad })}
             onOpenAuth={() => setAuthModalOpen(true)}
             onGoToMyChannels={() => {
               setSelectedDashboardChannelId(null);
@@ -1002,6 +1054,7 @@ function RDSAppContent() {
             playlistItems={channelPlaylists[dashboardChannel.id] || []}
             tracksById={tracksById}
             publicTracks={publicSongs}
+            trendingTop30Songs={trendingTop30Songs}
             activeAds={activeAds}
             listeners={dashboardListeners}
             nowMs={nowMs}
@@ -1079,15 +1132,10 @@ function RDSAppContent() {
           if (track.channelId === 'ads' || track.channelId === 'podcast') return;
           const isWav = track.fileName.toLowerCase().endsWith('.wav');
           if (isWav && realDurationSec >= 20) return;
-          // On a radio station the schedule is built from these durations, so changing one
-          // only on this device would shift this listener away from everyone else.
-          // In station mode the corrected value reaches everyone through Firestore instead.
-          if (playback?.mode !== 'channel') {
-            setTracksById((prev) => ({
-              ...prev,
-              [track.id]: { ...track, durationSeconds: realDurationSec },
-            }));
-          }
+          setTracksById((prev) => ({
+            ...prev,
+            [track.id]: { ...track, durationSeconds: realDurationSec },
+          }));
           if (user && track.ownerId === user.uid) {
             void updateTrackDuration(track.id, realDurationSec);
           }
@@ -1140,7 +1188,7 @@ function RDSAppContent() {
           if (found) setViewingProfile(found);
         }}
         onPlayAudio={(t) => void handlePlaySong(t)}
-        onRequestDeleteTrack={(t) => setConfirmModal({ kind: 'song', track: t })}
+        onRequestDeleteTrack={(t) => openConfirmModal({ kind: 'song', track: t })}
         onUpdateTrack={async (track, updates) => {
           await updateTrackDetails(track, updates);
           setTracksById((prev) => ({
@@ -1193,7 +1241,7 @@ function RDSAppContent() {
           setActiveSection('my_channels');
           setSelectedDashboardChannelId(chId);
         }}
-        onRequestDeleteChannel={(ch) => setConfirmModal({ kind: 'channel', channel: ch })}
+        onRequestDeleteChannel={(ch) => openConfirmModal({ kind: 'channel', channel: ch })}
         onUpdateChannel={async (channel, updates) => {
           await updateChannelSettings(channel, updates);
           showNotice(`Updated channel "${updates.name}".`);
@@ -1236,7 +1284,7 @@ function RDSAppContent() {
           await unbanUserAccount(target.uid);
           showNotice(`Unbanned ${target.username}.`);
         }}
-        onRequestRemoveAccount={(target) => setConfirmModal({ kind: 'account', user: target })}
+        onRequestRemoveAccount={(target) => openConfirmModal({ kind: 'account', user: target })}
         onChangePfpFile={async (file) => {
           if (!user) return;
           const dataUrl = await compressAvatarToDataUrl(file);
@@ -1277,7 +1325,7 @@ function RDSAppContent() {
         }}
         onPlaySong={(t) => void handlePlaySong(t)}
         onOpenSongMenu={(t) => setActiveSongMenu(t)}
-        onRequestDeleteSong={(t) => setConfirmModal({ kind: 'song', track: t })}
+        onRequestDeleteSong={(t) => openConfirmModal({ kind: 'song', track: t })}
         onTuneInChannel={(ch) => {
           setViewingProfile(null);
           void handleTuneIn(ch);
@@ -1287,7 +1335,7 @@ function RDSAppContent() {
           setViewingProfile(null);
           setActiveChannelMenu(ch);
         }}
-        onRequestDeleteChannel={(ch) => setConfirmModal({ kind: 'channel', channel: ch })}
+        onRequestDeleteChannel={(ch) => openConfirmModal({ kind: 'channel', channel: ch })}
         onPlayPodcast={(pod) => {
           setViewingProfile(null);
           void handlePlayPodcast(pod);
@@ -1308,7 +1356,8 @@ function RDSAppContent() {
           );
         }}
         onPlayAd={(ad) => void handlePlayAd(ad)}
-        onRequestDeleteAd={(ad) => setConfirmModal({ kind: 'ad', ad })}
+        onRequestDeleteAd={(ad) => openConfirmModal({ kind: 'ad', ad })}
+        onRequestResetStats={() => openConfirmModal({ kind: 'reset_stats' })}
         onSignOut={handleSignOut}
       />
 
@@ -1335,9 +1384,11 @@ function RDSAppContent() {
       <ConfirmActionModal
         open={Boolean(confirmModal)}
         busy={confirmBusy}
+        errorMessage={confirmError}
+        busyLabel={confirmModal?.kind === 'reset_stats' ? 'Resetting...' : 'Deleting...'}
         title={
           confirmModal?.kind === 'reset_stats'
-            ? 'Reset ALL plays & streams?'
+            ? 'Reset All Plays & Streams to 0?'
             : confirmModal?.kind === 'account'
             ? `Permanently Remove "${confirmModal.user.username}"?`
             : confirmModal?.kind === 'channel'
@@ -1350,7 +1401,7 @@ function RDSAppContent() {
         }
         description={
           confirmModal?.kind === 'reset_stats'
-            ? 'This sets every song stream, station play, AD play, and every user\'s total plays and streams back to 0 for the whole site. This cannot be undone.'
+            ? 'This resets total plays, total song streams, AD plays, and 7-day Trending stream buckets across all users, radio channels, songs, and ADS back to 0. Self-plays and self-streams remain blocked.'
             : confirmModal?.kind === 'account'
             ? `This permanently deletes @${confirmModal.user.username}'s account, profile, radio stations, uploaded songs, ADS, and audio data from the server and website. This action cannot be undone.`
             : confirmModal?.kind === 'channel'
@@ -1363,7 +1414,7 @@ function RDSAppContent() {
         }
         confirmLabel={
           confirmModal?.kind === 'reset_stats'
-            ? 'Reset Everything to 0'
+            ? 'Reset All to 0'
             : confirmModal?.kind === 'account'
             ? 'Yes, Remove Account'
             : confirmModal?.kind === 'channel'
@@ -1373,7 +1424,10 @@ function RDSAppContent() {
             : 'Delete Song'
         }
         onCancel={() => {
-          if (!confirmBusy) setConfirmModal(null);
+          if (!confirmBusy) {
+            setConfirmError(null);
+            setConfirmModal(null);
+          }
         }}
         onConfirm={handleConfirmDelete}
       />

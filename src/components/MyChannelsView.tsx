@@ -13,6 +13,7 @@ import {
 import { compressSquareImageToDataUrl } from '../services/rdsService';
 import {
   AD_BREAK_DURATION_OPTIONS,
+  normalizeSongSourceMode,
   RADIO_GENRES,
   type AdBreakDurationSeconds,
   type AdSelectionMode,
@@ -20,6 +21,7 @@ import {
   type PatternBlock,
   type RadioChannel,
   type RadioGenre,
+  type SongSourceMode,
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover } from './HexShieldArt';
@@ -40,6 +42,7 @@ interface MyChannelsViewProps {
     coverImageURL?: string;
     isPublic: boolean;
     layoutPattern: PatternBlock[];
+    songSourceMode: SongSourceMode;
     adBreakSeconds: AdBreakDurationSeconds;
     adSelectionMode: AdSelectionMode;
   }) => Promise<string>;
@@ -83,6 +86,7 @@ export function MyChannelsView({
   const [coverImageURL, setCoverImageURL] = useState<string | undefined>(undefined);
   const [isPublic, setIsPublic] = useState(true);
   const [presetIdx, setPresetIdx] = useState(0);
+  const [songSourceMode, setSongSourceMode] = useState<SongSourceMode>('playlist');
   const [adBreakSeconds, setAdBreakSeconds] = useState<AdBreakDurationSeconds>(60);
   const [adSelectionMode, setAdSelectionMode] = useState<AdSelectionMode>('random');
   const [submitting, setSubmitting] = useState(false);
@@ -100,7 +104,7 @@ export function MyChannelsView({
             Sign in to Manage Radio Channels
           </h1>
           <p className="text-sm text-slate-300 leading-relaxed max-w-md mx-auto">
-            Create your 24/7 synchronized radio station, upload custom .mp3 and .m4a songs or talk parts, and publish songs to the RDS Song Browser. Standard accounts include 1 channel; PRO accounts (promoted by Dompinator) unlock up to 3 channels.
+            Create your 24/7 synchronized radio station, upload custom .mp3 and .m4a songs or talk parts, and publish songs to the Dompify Song Browser. Standard accounts include 1 channel; PRO accounts (promoted by Dompinator) unlock up to 3 channels.
           </p>
           <button
             type="button"
@@ -140,13 +144,14 @@ export function MyChannelsView({
     try {
       const newId = await onCreateChannel({
         name: name.trim(),
-        tagline: tagline.trim() || '24/7 universally synced RDS broadcast.',
+        tagline: tagline.trim() || '24/7 universally synced Dompify broadcast.',
         genre,
         frequency: frequency.trim() || '101.7 FM',
         coverType,
         coverImageURL,
         isPublic,
         layoutPattern: PATTERN_PRESETS[presetIdx].pattern,
+        songSourceMode,
         adBreakSeconds,
         adSelectionMode,
       });
@@ -381,6 +386,18 @@ export function MyChannelsView({
               </select>
             </label>
 
+            <label className="space-y-1.5 block sm:col-span-2">
+              <span className="text-xs font-medium text-slate-300">Song Rotation Mode</span>
+              <select
+                value={songSourceMode}
+                onChange={(e) => setSongSourceMode(normalizeSongSourceMode(e.target.value))}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
+              >
+                <option value="playlist">My Channel Songs (Use songs uploaded or added to this radio)</option>
+                <option value="trending">Trending (Play Top 30 popular public songs randomly · Last 7 Days streams)</option>
+              </select>
+            </label>
+
             <div className="sm:col-span-2 flex flex-wrap items-center gap-4">
               <ChannelShieldCover
                 coverType={coverType}
@@ -420,7 +437,7 @@ export function MyChannelsView({
                 onChange={(e) => setIsPublic(e.target.checked)}
                 className="accent-emerald-400 w-4 h-4"
               />
-              <span>Publish immediately to public RDS Discover directory (you can toggle this later)</span>
+              <span>Publish immediately to public Dompify Discover directory (you can toggle this later)</span>
             </label>
 
             <button

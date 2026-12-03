@@ -6,6 +6,7 @@ import {
   BarChart3,
   Camera,
   Check,
+  Flame,
   Globe,
   Headphones,
   Image as ImageIcon,
@@ -28,8 +29,10 @@ import { computeUniversalSyncState } from '../lib/universalSync';
 import { compressSquareImageToDataUrl } from '../services/rdsService';
 import {
   AD_BREAK_DURATION_OPTIONS,
+  getTrackLast7DaysStreams,
   normalizeAdBreakSeconds,
   normalizeRadioGenre,
+  normalizeSongSourceMode,
   RADIO_GENRES,
   type AdBreakDurationSeconds,
   type AdSelectionMode,
@@ -41,6 +44,7 @@ import {
   type PlaylistItem,
   type RadioChannel,
   type RadioGenre,
+  type SongSourceMode,
   type TrackKind,
   type TrackVisibility,
 } from '../types/rds';
@@ -53,6 +57,7 @@ interface ChannelDashboardProps {
   playlistItems: PlaylistItem[];
   tracksById: Record<string, AudioTrack>;
   publicTracks: AudioTrack[];
+  trendingTop30Songs: AudioTrack[];
   activeAds: AudioAd[];
   listeners: ChannelListener[];
   nowMs: number;
@@ -84,6 +89,7 @@ interface ChannelDashboardProps {
     coverImageURL?: string;
     isPublic: boolean;
     layoutPattern: PatternBlock[];
+    songSourceMode?: SongSourceMode;
     adBreakSeconds?: AdBreakDurationSeconds;
     adSelectionMode?: AdSelectionMode;
     selectedAdIds?: string[];
@@ -111,6 +117,7 @@ export function ChannelDashboard({
   playlistItems,
   tracksById,
   publicTracks,
+  trendingTop30Songs,
   activeAds,
   listeners,
   nowMs,
@@ -161,6 +168,9 @@ export function ChannelDashboard({
   const [editCoverImageURL, setEditCoverImageURL] = useState<string | undefined>(channel.coverImageURL);
   const [editPublic, setEditPublic] = useState(channel.isPublic);
   const [editPattern, setEditPattern] = useState<PatternBlock[]>(channel.layoutPattern);
+  const [editSongSourceMode, setEditSongSourceMode] = useState<SongSourceMode>(
+    normalizeSongSourceMode(channel.songSourceMode)
+  );
   const [editAdBreakSeconds, setEditAdBreakSeconds] = useState<AdBreakDurationSeconds>(
     normalizeAdBreakSeconds(channel.adBreakSeconds)
   );
@@ -169,10 +179,12 @@ export function ChannelDashboard({
   );
   const [adSearchQuery, setAdSearchQuery] = useState('');
   const [adSaving, setAdSaving] = useState(false);
+  const [songSourceSaving, setSongSourceSaving] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
   const [settingsErrorMsg, setSettingsErrorMsg] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletingChannel, setDeletingChannel] = useState(false);
 
   useEffect(() => {
     setEditName(channel.name);
@@ -183,11 +195,13 @@ export function ChannelDashboard({
     setEditCoverImageURL(channel.coverImageURL);
     setEditPublic(channel.isPublic);
     setEditPattern(channel.layoutPattern);
+    setEditSongSourceMode(normalizeSongSourceMode(channel.songSourceMode));
     setEditAdBreakSeconds(normalizeAdBreakSeconds(channel.adBreakSeconds));
     setEditAdSelectionMode(channel.adSelectionMode === 'selected' ? 'selected' : 'random');
   }, [
     channel.id,
     channel.updatedAtMs,
+    channel.songSourceMode,
     channel.adBreakSeconds,
     channel.adSelectionMode,
   ]);
@@ -218,6 +232,9 @@ export function ChannelDashboard({
     [talkItems, tracksById]
   );
 
+  const currentSongSourceMode = normalizeSongSourceMode(channel.songSourceMode);
+  const effectiveSongs = currentSongSourceMode === 'trending' ? trendingTop30Songs : songs;
+
   const channelAdsPool = useMemo(() => {
     if (channel.adSelectionMode === 'selected') {
       const selectedSet = new Set(channel.selectedAdIds || []);
@@ -229,7 +246,7 @@ export function ChannelDashboard({
   const syncState = useMemo(
     () =>
       computeUniversalSyncState(
-        songs,
+        effectiveSongs,
         talks,
         channel.layoutPattern,
         nowMs,
@@ -239,7 +256,7 @@ export function ChannelDashboard({
         channelAdsPool
       ),
     [
-      songs,
+      effectiveSongs,
       talks,
       channel.layoutPattern,
       nowMs,
@@ -349,6 +366,32 @@ export function ChannelDashboard({
     }
   };
 
+  const handleSongSourceModeSwitch = async (nextMode: SongSourceMode) => {
+    if (nextMode === currentSongSourceMode) return;
+    setSongSourceSaving(true);
+    setSettingsErrorMsg(null);
+    try {
+      await onUpdateSettings({
+        name: channel.name,
+        tagline: channel.tagline,
+        genre: channel.genre,
+        frequency: channel.frequency,
+        coverType: channel.coverType,
+        coverImageURL: channel.coverImageURL,
+        isPublic: channel.isPublic,
+        layoutPattern: channel.layoutPattern,
+        songSourceMode: nextMode,
+        adBreakSeconds: normalizeAdBreakSeconds(channel.adBreakSeconds),
+        adSelectionMode: channel.adSelectionMode === 'selected' ? 'selected' : 'random',
+        selectedAdIds: channel.selectedAdIds || [],
+      });
+    } catch (err) {
+      setSettingsErrorMsg(err instanceof Error ? err.message : 'Unable to switch song source mode.');
+    } finally {
+      setSongSourceSaving(false);
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (editPattern.length === 0) return;
@@ -365,6 +408,7 @@ export function ChannelDashboard({
         coverImageURL: editCoverImageURL ?? '',
         isPublic: editPublic,
         layoutPattern: editPattern,
+        songSourceMode: editSongSourceMode,
         adBreakSeconds: editAdBreakSeconds,
         adSelectionMode: editAdSelectionMode,
       });
@@ -416,6 +460,116 @@ export function ChannelDashboard({
 
     return (
       <div className="space-y-6">
+        {kind === 'song' && (
+          <div className="rds-emerald-surface rounded-xl p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base font-semibold text-white">
+                  Channel Song Source
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Play songs uploaded to this radio, or switch to Trending to randomly play the Top 30 popular public songs by streams gained in the last 7 days.
+                </p>
+              </div>
+              <div className="flex items-center gap-1 p-1 rounded-lg bg-[#09100E] border border-emerald-500/25 shrink-0">
+                <button
+                  type="button"
+                  disabled={songSourceSaving}
+                  onClick={() => void handleSongSourceModeSwitch('playlist')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition ${
+                    currentSongSourceMode === 'playlist'
+                      ? 'bg-emerald-500/20 text-emerald-200'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Music className="w-3.5 h-3.5" />
+                  Channel Songs
+                </button>
+                <button
+                  type="button"
+                  disabled={songSourceSaving}
+                  onClick={() => void handleSongSourceModeSwitch('trending')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition ${
+                    currentSongSourceMode === 'trending'
+                      ? 'bg-emerald-500/25 text-emerald-200'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Flame className="w-3.5 h-3.5 text-amber-300" />
+                  Trending (Top 30)
+                </button>
+              </div>
+            </div>
+
+            {currentSongSourceMode === 'trending' && (
+              <div className="rounded-lg border border-emerald-500/25 bg-[#080E0C] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-emerald-200">
+                    <Flame className="w-4 h-4 text-amber-300" />
+                    <span>
+                      Trending Pool Active · Top {trendingTop30Songs.length} Public Songs (Last 7 Days Streams)
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-400">Shuffled 24/7</span>
+                </div>
+                {trendingTop30Songs.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    No public songs available yet. Public songs will appear here automatically.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-emerald-500/10 max-h-60 overflow-y-auto">
+                    {trendingTop30Songs.map((t, idx) => {
+                      const gained7d = getTrackLast7DaysStreams(t, nowMs);
+                      return (
+                        <div
+                          key={`trending_${t.id}`}
+                          className="py-2 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className="font-mono tabular-nums text-emerald-300 w-6 shrink-0">
+                              #{idx + 1}
+                            </span>
+                            <SongCoverArt
+                              coverImageURL={t.coverImageURL}
+                              alt={t.title}
+                              className="w-7 h-7 rounded"
+                              iconClassName="w-3 h-3"
+                            />
+                            <div className="min-w-0">
+                              {onOpenTrackMenu ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenTrackMenu(t)}
+                                  className="font-medium text-slate-100 hover:text-emerald-300 hover:underline truncate block text-left cursor-pointer"
+                                >
+                                  {t.title}
+                                </button>
+                              ) : (
+                                <div className="font-medium text-slate-100 truncate">{t.title}</div>
+                              )}
+                              <div className="text-slate-400 truncate">
+                                {t.artistOrHost} · +{gained7d} streams (7d) · {t.playCount} total
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onPreviewTrack(t)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 cursor-pointer shrink-0"
+                          >
+                            <Play className="w-3 h-3" />
+                            Preview
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Upload Panel (Songs: .mp3/.m4a >1m; Talk: .mp3/.m4a or .wav <20s) */}
         <form
           onSubmit={(e) => void handleUploadSubmit(kind, e)}
@@ -589,7 +743,7 @@ export function ChannelDashboard({
           <div className="rds-emerald-surface rounded-xl p-5 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <h3 className="font-display text-base font-semibold text-white">
-                Add Songs from RDS Song Browser
+                Add Songs from Dompify Song Browser
               </h3>
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1055,9 +1209,13 @@ export function ChannelDashboard({
                   </div>
                 </div>
                 <div className="rds-emerald-surface rounded-xl p-4">
-                  <div className="text-xs text-slate-400">Songs in Rotation</div>
+                  <div className="text-xs text-slate-400">
+                    {currentSongSourceMode === 'trending' ? 'Trending Song Pool' : 'Songs in Rotation'}
+                  </div>
                   <div className="font-mono tabular-nums text-2xl font-bold text-white mt-1">
-                    {songs.length}
+                    {currentSongSourceMode === 'trending'
+                      ? `${trendingTop30Songs.length}/30`
+                      : songs.length}
                   </div>
                 </div>
                 <div className="rds-emerald-surface rounded-xl p-4">
@@ -1088,8 +1246,13 @@ export function ChannelDashboard({
                         genre: channel.genre,
                         frequency: channel.frequency,
                         coverType: channel.coverType,
+                        coverImageURL: channel.coverImageURL,
                         isPublic: !channel.isPublic,
                         layoutPattern: channel.layoutPattern,
+                        songSourceMode: currentSongSourceMode,
+                        adBreakSeconds: normalizeAdBreakSeconds(channel.adBreakSeconds),
+                        adSelectionMode: channel.adSelectionMode === 'selected' ? 'selected' : 'random',
+                        selectedAdIds: channel.selectedAdIds || [],
                       })
                     }
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-500/30 text-xs font-medium text-slate-100 hover:border-emerald-400 cursor-pointer"
@@ -1229,6 +1392,7 @@ export function ChannelDashboard({
                   coverImageURL: channel.coverImageURL,
                   isPublic: channel.isPublic,
                   layoutPattern: patch.layoutPattern ?? channel.layoutPattern,
+                  songSourceMode: currentSongSourceMode,
                   adBreakSeconds: patch.adBreakSeconds ?? currentBreakSec,
                   adSelectionMode: patch.adSelectionMode ?? currentAdMode,
                   selectedAdIds: patch.selectedAdIds ?? (channel.selectedAdIds || []),
@@ -1608,7 +1772,7 @@ export function ChannelDashboard({
                     </select>
                   </label>
 
-                  <label className="space-y-1.5 block">
+                    <label className="space-y-1.5 block">
                     <span className="text-xs font-medium text-slate-300">AD Playback Pool</span>
                     <select
                       value={editAdSelectionMode}
@@ -1621,6 +1785,18 @@ export function ChannelDashboard({
                     >
                       <option value="random">RANDOM (Pick a random active AD)</option>
                       <option value="selected">Selected ADS Only</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1.5 block sm:col-span-2">
+                    <span className="text-xs font-medium text-slate-300">Song Rotation Mode</span>
+                    <select
+                      value={editSongSourceMode}
+                      onChange={(e) => setEditSongSourceMode(normalizeSongSourceMode(e.target.value))}
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
+                    >
+                      <option value="playlist">My Channel Songs (Use songs added to this channel)</option>
+                      <option value="trending">Trending (Play Top 30 public songs randomly · Last 7 Days streams)</option>
                     </select>
                   </label>
 
@@ -1662,7 +1838,7 @@ export function ChannelDashboard({
                     onChange={(e) => setEditPublic(e.target.checked)}
                     className="accent-emerald-400 w-4 h-4"
                   />
-                  <span>Publicly listed on RDS Discover (uncheck to keep private)</span>
+                  <span>Publicly listed on Dompify Discover (uncheck to keep private)</span>
                 </label>
               </div>
 
@@ -1778,15 +1954,29 @@ export function ChannelDashboard({
                       <span className="text-xs text-red-300">Confirm permanent delete?</span>
                       <button
                         type="button"
-                        onClick={() => void onDeleteChannel()}
-                        className="px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                        disabled={deletingChannel}
+                        onClick={() => {
+                          setDeletingChannel(true);
+                          setSettingsErrorMsg(null);
+                          void Promise.resolve(onDeleteChannel())
+                            .catch((err) => {
+                              setSettingsErrorMsg(
+                                err instanceof Error ? err.message : 'Unable to delete channel.'
+                              );
+                            })
+                            .finally(() => {
+                              setDeletingChannel(false);
+                            });
+                        }}
+                        className="px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
                       >
-                        Yes, Delete
+                        {deletingChannel ? 'Deleting...' : 'Yes, Delete'}
                       </button>
                       <button
                         type="button"
+                        disabled={deletingChannel}
                         onClick={() => setConfirmDelete(false)}
-                        className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                        className="text-xs text-slate-400 hover:text-white cursor-pointer disabled:opacity-50"
                       >
                         Cancel
                       </button>

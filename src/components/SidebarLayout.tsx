@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UserProfile } from '../types/rds';
-import { RDSLogo } from './HexShieldArt';
+import { DompifyLogo } from './HexShieldArt';
 
 export type AppSection = 'discover' | 'song_browser' | 'my_channels' | 'ad_menu';
 
@@ -93,12 +93,12 @@ export function SidebarLayout({
           }}
           className="flex items-center gap-3 px-2 py-1 text-left cursor-pointer"
         >
-          <RDSLogo size={36} />
+          <DompifyLogo size={36} />
           <div>
             <div className="font-display text-lg font-bold tracking-tight text-white leading-none">
-              RDS
+              Dompify
             </div>
-            <div className="text-[11px] text-slate-400 mt-1">DompicRadioSystem</div>
+            <div className="text-[11px] text-slate-400 mt-1">Radio &amp; Music Network</div>
           </div>
         </button>
 
@@ -191,7 +191,7 @@ export function SidebarLayout({
               <Menu className="w-4 h-4" />
             </button>
             <div className="flex items-center gap-2 text-sm truncate">
-              <span className="text-slate-400">RDS</span>
+              <span className="text-slate-400">Dompify</span>
               <span className="text-slate-600">/</span>
               <span className="font-display font-semibold text-white truncate">
                 {breadcrumbLabel || sectionTitle}

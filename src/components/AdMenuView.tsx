@@ -177,7 +177,7 @@ export function AdMenuView({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-emerald-500/15 pb-5">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-white">
-            RDS Public AD MENU
+            Dompify Public AD MENU
           </h1>
           <p className="text-sm text-slate-400 mt-1">
             Browse active community ADS (.mp3/.m4a max 30s, or .wav under 20s). Add ADS to your radios or keep your radio on RANDOM to pick one automatically every 1m, 3m, or 5m break.

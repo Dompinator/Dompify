@@ -122,13 +122,13 @@ export function BannedAccountOverlay({
           <div>
             <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-red-300">
               <ShieldAlert className="w-3.5 h-3.5" />
-              <span>DompicRadioSystem Moderation</span>
+              <span>Dompify Moderation</span>
             </div>
             <h1 className="font-display text-2xl font-bold text-white mt-0.5">
               Account Banned
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              @{profile.username} is currently restricted from accessing RDS.
+              @{profile.username} is currently restricted from accessing Dompify.
             </p>
           </div>
         </div>

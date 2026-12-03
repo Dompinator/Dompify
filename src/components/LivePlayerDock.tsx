@@ -225,7 +225,7 @@ export function LivePlayerDock({
         Number.isFinite(audio.duration) &&
         expected < audio.duration - 3 &&
         ((audio.currentTime < audio.duration - 3 &&
-          Math.abs(audio.currentTime - expected) > 1.5) ||
+          Math.abs(audio.currentTime - expected) > 4.0) ||
           (audio.ended && expected < audio.duration - 1))
       ) {
         audio.currentTime = expected;
@@ -361,7 +361,7 @@ export function LivePlayerDock({
 
   return (
     <aside
-      aria-label="RDS Live Broadcast Player"
+      aria-label="Dompify Live Broadcast Player"
       className="fixed bottom-0 inset-x-0 z-50 border-t border-emerald-500/25 bg-[#070C0A]/96 backdrop-blur-lg"
     >
       {sharedAudioElement}
@@ -471,7 +471,7 @@ export function LivePlayerDock({
                   <span className="truncate">{activeTrack?.artistOrHost}</span>
                   <span aria-hidden="true">·</span>
                   <span className="hidden sm:inline">
-                    {activeTrack?.channelId === 'ads' ? 'RDS AD Preview' : 'Public Catalog Stream'}
+                    {activeTrack?.channelId === 'ads' ? 'Dompify AD Preview' : 'Public Catalog Stream'}
                   </span>
                 </>
               )}

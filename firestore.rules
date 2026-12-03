@@ -90,13 +90,13 @@ service cloud.firestore {
     function isValidChannel(data, channelId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'ownerName', 'name', 'tagline', 'genre', 'frequency',
-          'coverType', 'isPublic', 'layoutPattern', 'adBreakSeconds',
+          'coverType', 'isPublic', 'layoutPattern',
           'activeListeners', 'totalPlays', 'songCount', 'talkCount', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'id', 'ownerId', 'ownerName', 'name', 'tagline', 'genre', 'frequency',
-          'coverType', 'coverImageURL', 'isPublic', 'layoutPattern', 'adsActive', 'adBreakSeconds',
-          'adSelectionMode', 'selectedAdIds',
+          'coverType', 'coverImageURL', 'isPublic', 'layoutPattern', 'songSourceMode',
+          'adsActive', 'adBreakSeconds', 'adSelectionMode', 'selectedAdIds',
           'activeListeners', 'totalPlays', 'songCount', 'talkCount', 'createdAt', 'updatedAt'
         ])
         && data.id is string
@@ -125,9 +125,9 @@ service cloud.firestore {
         && data.layoutPattern.size() <= 12
         && data.layoutPattern[0] is string
         && data.layoutPattern.hasOnly(['song', 'talk', 'ad_break'])
+        && (!('songSourceMode' in data) || (data.songSourceMode is string && data.songSourceMode in ['playlist', 'trending']))
         && (!('adsActive' in data) || data.adsActive is bool)
-        && data.adBreakSeconds is int
-        && data.adBreakSeconds in [60, 180, 300]
+        && (!('adBreakSeconds' in data) || (data.adBreakSeconds is int && data.adBreakSeconds in [60, 180, 300]))
         && (!('adSelectionMode' in data) || (data.adSelectionMode is string && data.adSelectionMode in ['random', 'selected']))
         && (!('selectedAdIds' in data) || (
           data.selectedAdIds is list
@@ -157,7 +157,7 @@ service cloud.firestore {
           'id', 'ownerId', 'ownerName', 'channelId', 'channelName', 'channelIsPublic',
           'kind', 'title', 'artistOrHost', 'fileName', 'mimeType', 'fileSizeBytes',
           'durationSeconds', 'visibility', 'storageMode', 'chunkCount', 'synthPresetId',
-          'coverImageURL', 'playCount', 'createdAt', 'updatedAt'
+          'coverImageURL', 'playCount', 'recentStreamsByDay', 'createdAt', 'updatedAt'
         ])
         && data.id is string
         && data.id == trackId
@@ -209,6 +209,7 @@ service cloud.firestore {
         && (!('coverImageURL' in data) || (data.coverImageURL is string && data.coverImageURL.size() <= 150000))
         && data.playCount is int
         && data.playCount >= 0
+        && (!('recentStreamsByDay' in data) || (data.recentStreamsByDay is map && data.recentStreamsByDay.size() <= 14))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -377,6 +378,19 @@ service cloud.firestore {
       allow get: if true;
     }
 
+    // App-wide system state markers (e.g. stats reset epoch)
+    match /appState/{stateId} {
+      allow get: if isValidId(stateId);
+      allow create, update: if isDompinator()
+        && isValidId(stateId)
+        && incoming().keys().hasAll(['epoch', 'resetBy', 'resetAt'])
+        && incoming().keys().hasOnly(['epoch', 'resetBy', 'resetAt'])
+        && incoming().epoch is int
+        && incoming().epoch >= 1
+        && incoming().resetBy == request.auth.uid
+        && incoming().resetAt == request.time;
+    }
+
     // Unique Username Reservations
     match /usernames/{usernameLower} {
       allow get: if isValidId(usernameLower);
@@ -499,17 +513,15 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['isBanned', 'banMessage', 'banExpiresAtMs', 'updatedAt'])
               && incoming().isBanned == false
               && incoming().banExpiresAtMs == 0)
-          || (request.auth.uid != userId
-              && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
-              && incoming().totalPlays == existing().totalPlays + 1)
-          || (request.auth.uid != userId
-              && incoming().diff(existing()).affectedKeys().hasOnly(['totalStreams', 'updatedAt'])
-              && incoming().totalStreams == existing().totalStreams + 1)
-          // Admin: reset all users' plays + streams to 0
-          || (isDompinator()
-              && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'totalStreams', 'updatedAt'])
+          || (isDompinator() && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'totalStreams', 'updatedAt'])
               && incoming().totalPlays == 0
               && incoming().totalStreams == 0)
+          || (!isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
+              && incoming().totalPlays == existing().totalPlays + 1)
+          || (!isOwner(userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['totalStreams', 'updatedAt'])
+              && incoming().totalStreams == existing().totalStreams + 1)
         );
       allow delete: if isDompinator() && isValidId(userId);
 
@@ -580,19 +592,21 @@ service cloud.firestore {
           ((isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'tagline', 'genre', 'frequency', 'coverType', 'coverImageURL', 'isPublic',
-              'layoutPattern', 'adsActive', 'adBreakSeconds', 'adSelectionMode', 'selectedAdIds',
+              'layoutPattern', 'songSourceMode', 'adsActive', 'adBreakSeconds', 'adSelectionMode', 'selectedAdIds',
               'songCount', 'talkCount', 'updatedAt'
             ]))
+          || (isDompinator()
+              && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
+              && incoming().totalPlays == 0)
+          || ((existing().isPublic == true || isOwner(existing().ownerId) || isDompinator())
+              && incoming().diff(existing()).affectedKeys().hasOnly(['activeListeners', 'updatedAt'])
+              && incoming().activeListeners >= 0)
           || (existing().isPublic == true
-              && request.auth.uid != existing().ownerId
+              && !isOwner(existing().ownerId)
               && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'activeListeners', 'updatedAt'])
               && incoming().totalPlays >= existing().totalPlays
               && incoming().totalPlays <= existing().totalPlays + 1
               && incoming().activeListeners >= 0)
-          // Admin: reset all station plays to 0
-          || (isDompinator()
-              && incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
-              && incoming().totalPlays == 0)
         );
       allow delete: if isSignedIn()
         && isValidId(channelId)
@@ -601,7 +615,7 @@ service cloud.firestore {
           !existsAfter(/databases/$(database)/documents/users/$(existing().ownerId))
           || (get(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount > 0
               && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount == get(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount - 1)
-          || (isDompinator() && get(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount == 0)
+          || get(/databases/$(database)/documents/users/$(existing().ownerId)).data.channelCount == 0
         );
 
       // Channel Playlist Items
@@ -711,15 +725,14 @@ service cloud.firestore {
         && (
           ((isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artistOrHost', 'visibility', 'channelIsPublic', 'coverImageURL', 'durationSeconds', 'updatedAt']))
-          // Listening to your own song never counts as a stream
-          || ((existing().visibility == 'public' || existing().channelIsPublic == true)
-              && request.auth.uid != existing().ownerId
-              && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
-              && incoming().playCount == existing().playCount + 1)
-          // Admin: reset all streams to 0
           || (isDompinator()
-              && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
-              && incoming().playCount == 0)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'recentStreamsByDay', 'updatedAt'])
+              && incoming().playCount == 0
+              && incoming().recentStreamsByDay.size() == 0)
+          || ((existing().visibility == 'public' || existing().channelIsPublic == true)
+              && !isOwner(existing().ownerId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'recentStreamsByDay', 'updatedAt'])
+              && incoming().playCount == existing().playCount + 1)
         );
       allow delete: if isSignedIn()
         && isValidId(trackId)
@@ -811,14 +824,13 @@ service cloud.firestore {
                   == get(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0) - 1
                 && getAfter(/databases/$(database)/documents/users/$(existing().ownerId)).data.get('activeAdCount', 0) >= 0)
             ))
-          || (existing().isActive == true
-              && request.auth.uid != existing().ownerId
-              && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
-              && incoming().playCount == existing().playCount + 1)
-          // Admin: reset all AD plays to 0
           || (isDompinator()
               && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
               && incoming().playCount == 0)
+          || (existing().isActive == true
+              && !isOwner(existing().ownerId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
+              && incoming().playCount == existing().playCount + 1)
         );
       allow delete: if isSignedIn()
         && isValidId(adId)

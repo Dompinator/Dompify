@@ -39,6 +39,7 @@ import {
 import {
   canCountChannelPlay,
   canCountTrackStream,
+  clearAllCooldowns,
   getChannelCooldownRemainingMs,
   getTrackCooldownRemainingMs,
   markChannelPlayed,
@@ -46,8 +47,11 @@ import {
 } from '../lib/cooldowns';
 import { STARTER_CHANNELS } from '../lib/seedData';
 import {
+  getUtcDateKey,
   normalizeAdBreakSeconds,
   normalizeRadioGenre,
+  normalizeSongSourceMode,
+  pruneRecentStreamsMap,
   type AdBreakDurationSeconds,
   type AdSelectionMode,
   type AudioAd,
@@ -59,6 +63,7 @@ import {
   type PlaylistItem,
   type Podcast,
   type RadioChannel,
+  type SongSourceMode,
   type TrackKind,
   type TrackVisibility,
   type UserProfile,
@@ -69,33 +74,6 @@ function tsToMs(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
   if (typeof val === 'number') return val;
   return Date.now();
-}
-
-// Firestore writes wait for the server and never reject while the connection is
-// stalled, which left upload/delete buttons stuck on "...". Cap every step so the
-// user gets a real error instead.
-function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () =>
-        reject(
-          new Error(
-            `${label} timed out after ${Math.round(ms / 1000)}s. Check your connection (or Firestore quota/rules) and try again.`
-          )
-        ),
-      ms
-    );
-    work.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timer);
-        reject(error);
-      }
-    );
-  });
 }
 
 function makeId(prefix: string): string {
@@ -149,7 +127,7 @@ export function isDompinatorAccount(
 }
 
 function mapUserDoc(uid: string, d: Record<string, unknown>): UserProfile {
-  const fallbackName = String(d.displayName || 'RDS Broadcaster');
+  const fallbackName = String(d.displayName || 'Dompify Broadcaster');
   return {
     uid: String(d.uid || uid),
     username: String(d.username || sanitizeUsername(fallbackName)),
@@ -436,6 +414,7 @@ function mapChannelDoc(id: string, d: Record<string, unknown>): RadioChannel {
     layoutPattern: Array.isArray(d.layoutPattern)
       ? (d.layoutPattern as PatternBlock[])
       : ['song', 'talk', 'song', 'ad_break'],
+    songSourceMode: normalizeSongSourceMode(d.songSourceMode),
     adsActive: d.adsActive !== false,
     adBreakSeconds: normalizeAdBreakSeconds(d.adBreakSeconds),
     adSelectionMode: d.adSelectionMode === 'selected' ? 'selected' : 'random',
@@ -472,6 +451,9 @@ function mapTrackDoc(id: string, d: Record<string, unknown>): AudioTrack {
     synthPresetId: d.synthPresetId ? String(d.synthPresetId) : undefined,
     coverImageURL: d.coverImageURL ? String(d.coverImageURL) : undefined,
     playCount: Number(d.playCount || 0),
+    recentStreamsByDay: pruneRecentStreamsMap(
+      (d.recentStreamsByDay as Record<string, number> | undefined) || undefined
+    ),
     createdAtMs: tsToMs(d.createdAt),
     updatedAtMs: tsToMs(d.updatedAt),
   };
@@ -665,6 +647,7 @@ export async function createRadioChannel(
     coverImageURL?: string;
     isPublic: boolean;
     layoutPattern: PatternBlock[];
+    songSourceMode?: SongSourceMode;
     adBreakSeconds?: AdBreakDurationSeconds;
     adSelectionMode?: AdSelectionMode;
     selectedAdIds?: string[];
@@ -704,6 +687,7 @@ export async function createRadioChannel(
       ...(input.coverImageURL ? { coverImageURL: input.coverImageURL.slice(0, 149000) } : {}),
       isPublic: input.isPublic,
       layoutPattern: input.layoutPattern.slice(0, 12),
+      songSourceMode: normalizeSongSourceMode(input.songSourceMode),
       adsActive: true,
       adBreakSeconds: normalizeAdBreakSeconds(input.adBreakSeconds),
       adSelectionMode: input.adSelectionMode === 'selected' ? 'selected' : 'random',
@@ -740,6 +724,7 @@ export async function updateChannelSettings(
     coverImageURL?: string;
     isPublic: boolean;
     layoutPattern: PatternBlock[];
+    songSourceMode?: SongSourceMode;
     adsActive?: boolean;
     adBreakSeconds?: AdBreakDurationSeconds;
     adSelectionMode?: AdSelectionMode;
@@ -781,10 +766,9 @@ export async function updateChannelSettings(
         : {}),
       isPublic: updates.isPublic,
       layoutPattern: updates.layoutPattern.slice(0, 12),
+      songSourceMode: normalizeSongSourceMode(updates.songSourceMode ?? channel.songSourceMode),
       ...(updates.adsActive !== undefined ? { adsActive: updates.adsActive } : {}),
-      ...(updates.adBreakSeconds !== undefined
-        ? { adBreakSeconds: normalizeAdBreakSeconds(updates.adBreakSeconds) }
-        : {}),
+      adBreakSeconds: normalizeAdBreakSeconds(updates.adBreakSeconds ?? channel.adBreakSeconds),
       ...(updates.adSelectionMode !== undefined
         ? { adSelectionMode: updates.adSelectionMode === 'selected' ? 'selected' : 'random' }
         : {}),
@@ -792,32 +776,32 @@ export async function updateChannelSettings(
       updatedAt: serverTimestamp(),
     });
 
-    if (updates.isPublic !== channel.isPublic) {
-      const playlistSnap = await getDocs(
-        query(
-          collection(db, 'channels', channel.id, 'playlistItems'),
-          where('ownerId', '==', channel.ownerId)
-        )
-      );
-      for (const itemDoc of playlistSnap.docs) {
-        batch.update(itemDoc.ref, { channelIsPublic: updates.isPublic });
-      }
-      const ownedTracksSnap = await getDocs(
-        query(
-          collection(db, 'tracks'),
-          where('channelId', '==', channel.id),
-          where('ownerId', '==', channel.ownerId)
-        )
-      );
-      for (const trackDoc of ownedTracksSnap.docs) {
-        batch.update(trackDoc.ref, {
-          channelIsPublic: updates.isPublic,
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
-
     await batch.commit();
+
+    if (updates.isPublic !== channel.isPublic) {
+      const pendingUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
+      const [playlistSnap, ownerTracksSnap] = await Promise.all([
+        getDocs(
+          query(
+            collection(db, 'channels', channel.id, 'playlistItems'),
+            where('ownerId', '==', channel.ownerId)
+          )
+        ),
+        getDocs(query(collection(db, 'tracks'), where('ownerId', '==', channel.ownerId))),
+      ]);
+      for (const itemDoc of playlistSnap.docs) {
+        pendingUpdates.push({ ref: itemDoc.ref, data: { channelIsPublic: updates.isPublic } });
+      }
+      for (const trackDoc of ownerTracksSnap.docs) {
+        if (trackDoc.data().channelId === channel.id) {
+          pendingUpdates.push({
+            ref: trackDoc.ref,
+            data: { channelIsPublic: updates.isPublic, updatedAt: serverTimestamp() },
+          });
+        }
+      }
+      await commitUpdatesChunked(pendingUpdates);
+    }
   } catch (error) {
     if (error instanceof Error && error.message.includes('already taken')) {
       throw error;
@@ -841,43 +825,84 @@ export async function toggleChannelAdsActive(
   }
 }
 
+// Keep batch writes <= 8 docs so security rules never hit Firestore's 20 get()/exists() limit per batch
+const SAFE_BATCH_LIMIT = 8;
+
 async function commitDeletesChunked(refs: DocumentReference[]): Promise<void> {
-  const CHUNK_LIMIT = 400;
-  for (let start = 0; start < refs.length; start += CHUNK_LIMIT) {
+  for (let start = 0; start < refs.length; start += SAFE_BATCH_LIMIT) {
     const batch = writeBatch(db);
-    const slice = refs.slice(start, start + CHUNK_LIMIT);
+    const slice = refs.slice(start, start + SAFE_BATCH_LIMIT);
     for (const r of slice) {
       batch.delete(r);
     }
-    await withTimeout(batch.commit(), 30000, 'Deleting');
+    await batch.commit();
+  }
+}
+
+async function commitUpdatesChunked(
+  items: Array<{ ref: DocumentReference; data: Record<string, unknown> }>
+): Promise<void> {
+  for (let start = 0; start < items.length; start += SAFE_BATCH_LIMIT) {
+    const batch = writeBatch(db);
+    const slice = items.slice(start, start + SAFE_BATCH_LIMIT);
+    for (const item of slice) {
+      batch.update(item.ref, item.data);
+    }
+    await batch.commit();
   }
 }
 
 export async function deleteRadioChannel(
-  _actorProfile: UserProfile | null,
+  actorProfile: UserProfile | null,
   channel: RadioChannel
 ): Promise<void> {
   const path = `channels/${channel.id}`;
+  const actorIsAdmin = isDompinatorAccount(actorProfile, auth.currentUser);
   try {
-    const [playlistSnap, listenersSnap, ownerSnap, channelTracksSnap] = await Promise.all([
-      getDocs(collection(db, 'channels', channel.id, 'playlistItems')),
-      getDocs(collection(db, 'channels', channel.id, 'listeners')),
+    const playlistQuery = actorIsAdmin
+      ? query(collection(db, 'channels', channel.id, 'playlistItems'))
+      : query(
+          collection(db, 'channels', channel.id, 'playlistItems'),
+          where('ownerId', '==', channel.ownerId)
+        );
+    const listenersQuery = actorIsAdmin
+      ? query(collection(db, 'channels', channel.id, 'listeners'))
+      : query(
+          collection(db, 'channels', channel.id, 'listeners'),
+          where('ownerId', '==', channel.ownerId)
+        );
+    const tracksQuery = actorIsAdmin
+      ? query(collection(db, 'tracks'), where('channelId', '==', channel.id))
+      : query(collection(db, 'tracks'), where('ownerId', '==', channel.ownerId));
+
+    const [playlistSnap, listenersSnap, ownerSnap, rawTracksSnap] = await Promise.all([
+      getDocs(playlistQuery),
+      getDocs(listenersQuery),
       getDoc(doc(db, 'users', channel.ownerId)),
-      getDocs(query(collection(db, 'tracks'), where('channelId', '==', channel.id))),
+      getDocs(tracksQuery),
     ]);
+
+    const channelTracksDocs = rawTracksSnap.docs.filter(
+      (tDoc) => tDoc.data().channelId === channel.id
+    );
 
     const freqKey = normalizeFrequencyKey(channel.frequency);
     const freqSnap = freqKey ? await getDoc(doc(db, 'frequencies', freqKey)) : null;
 
-    // Clean up channel-only tracks (including talk segments) & their chunks
     const subRefs: DocumentReference[] = [];
     for (const item of playlistSnap.docs) subRefs.push(item.ref);
     for (const listener of listenersSnap.docs) subRefs.push(listener.ref);
 
     const deletedTrackIds: string[] = [];
-    for (const tDoc of channelTracksSnap.docs) {
+    for (const tDoc of channelTracksDocs) {
       if (tDoc.data().visibility !== 'public') {
-        const chunksSnap = await getDocs(collection(db, 'tracks', tDoc.id, 'chunks'));
+        const chunksQuery = actorIsAdmin
+          ? query(collection(db, 'tracks', tDoc.id, 'chunks'))
+          : query(
+              collection(db, 'tracks', tDoc.id, 'chunks'),
+              where('ownerId', '==', channel.ownerId)
+            );
+        const chunksSnap = await getDocs(chunksQuery);
         for (const c of chunksSnap.docs) subRefs.push(c.ref);
         subRefs.push(tDoc.ref);
         deletedTrackIds.push(tDoc.id);
@@ -914,23 +939,17 @@ export async function deleteRadioChannel(
 
 export async function deleteAudioTrack(track: AudioTrack): Promise<void> {
   const path = `tracks/${track.id}`;
+  const actorIsAdmin = isDompinatorAccount(null, auth.currentUser);
   try {
     const delRefs: DocumentReference[] = [];
-    // Chunk ids are deterministic (chunk_0..chunk_N-1), so build the refs directly.
-    // Listing them with getDocs downloaded the entire audio file (up to ~65 MB of
-    // base64) just to delete it, which is what made deleting hang.
-    if (track.chunkCount && track.chunkCount > 0) {
-      for (let i = 0; i < track.chunkCount; i++) {
-        delRefs.push(doc(db, 'tracks', track.id, 'chunks', `chunk_${i}`));
-      }
-    } else {
-      const chunksSnap = await withTimeout(
-        getDocs(collection(db, 'tracks', track.id, 'chunks')),
-        30000,
-        'Loading song data'
-      );
-      for (const c of chunksSnap.docs) delRefs.push(c.ref);
-    }
+    const chunksQuery = actorIsAdmin
+      ? query(collection(db, 'tracks', track.id, 'chunks'))
+      : query(
+          collection(db, 'tracks', track.id, 'chunks'),
+          where('ownerId', '==', track.ownerId)
+        );
+    const chunksSnap = await getDocs(chunksQuery);
+    for (const c of chunksSnap.docs) delRefs.push(c.ref);
 
     // Clean up playlist references inside the track's own channel & owner's channels
     const candidateChannelIds = new Set<string>();
@@ -949,13 +968,18 @@ export async function deleteAudioTrack(track: AudioTrack): Promise<void> {
         const chSnap = await getDoc(doc(db, 'channels', chId));
         if (!chSnap.exists()) continue;
         const chData = chSnap.data();
-        const itemsSnap = await getDocs(
-          query(collection(db, 'channels', chId, 'playlistItems'), where('trackId', '==', track.id))
-        );
-        if (!itemsSnap.empty) {
+        const itemsQuery = actorIsAdmin
+          ? query(collection(db, 'channels', chId, 'playlistItems'))
+          : query(
+              collection(db, 'channels', chId, 'playlistItems'),
+              where('ownerId', '==', String(chData.ownerId || track.ownerId))
+            );
+        const itemsSnap = await getDocs(itemsQuery);
+        const matchingItems = itemsSnap.docs.filter((d) => d.data().trackId === track.id);
+        if (matchingItems.length > 0) {
           let removedSongs = 0;
           let removedTalks = 0;
-          for (const it of itemsSnap.docs) {
+          for (const it of matchingItems) {
             delRefs.push(it.ref);
             if (it.data().kind === 'talk') removedTalks += 1;
             else removedSongs += 1;
@@ -998,7 +1022,7 @@ async function writeTrackChunksBatched(
         dataBase64: chunks[idx],
       });
     }
-    await withTimeout(batch.commit(), 60000, 'Uploading audio data');
+    await batch.commit();
   }
 }
 
@@ -1037,7 +1061,7 @@ export async function uploadAudioTrackToChannel(
   await saveAudioBlobLocally(trackId, file);
 
   try {
-    await withTimeout(setDoc(doc(db, 'tracks', trackId), {
+    await setDoc(doc(db, 'tracks', trackId), {
       id: trackId,
       ownerId: user.uid,
       ownerName: profile.username.slice(0, 80),
@@ -1058,7 +1082,7 @@ export async function uploadAudioTrackToChannel(
       playCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    }), 20000, 'Saving audio');
+    });
 
     const isReadablePublic = effectiveVisibility === 'public' || channel.isPublic;
     await writeTrackChunksBatched(trackId, user.uid, isReadablePublic, chunks);
@@ -1083,7 +1107,7 @@ export async function uploadAudioTrackToChannel(
       updatedAt: serverTimestamp(),
     });
 
-    await withTimeout(batch.commit(), 30000, 'Adding to station');
+    await batch.commit();
 
     return {
       id: trackId,
@@ -1124,9 +1148,9 @@ export async function updateTrackDetails(
   const effectiveVisibility: TrackVisibility =
     track.kind === 'talk' ? 'channel_only' : updates.visibility;
   const path = `tracks/${track.id}`;
+  const actorIsAdmin = isDompinatorAccount(null, auth.currentUser);
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'tracks', track.id), {
+    await updateDoc(doc(db, 'tracks', track.id), {
       title: updates.title.trim().slice(0, 100),
       artistOrHost: updates.artistOrHost.trim().slice(0, 80),
       visibility: effectiveVisibility,
@@ -1141,16 +1165,18 @@ export async function updateTrackDetails(
       track.storageMode === 'firestore_chunks' &&
       track.chunkCount > 0
     ) {
-      const chunksSnap = await getDocs(
-        query(collection(db, 'tracks', track.id, 'chunks'), where('ownerId', '==', track.ownerId))
-      );
+      const chunksQuery = actorIsAdmin
+        ? query(collection(db, 'tracks', track.id, 'chunks'))
+        : query(
+            collection(db, 'tracks', track.id, 'chunks'),
+            where('ownerId', '==', track.ownerId)
+          );
+      const chunksSnap = await getDocs(chunksQuery);
       const readable = effectiveVisibility === 'public' || track.channelIsPublic;
-      for (const c of chunksSnap.docs) {
-        batch.update(c.ref, { isReadablePublic: readable });
-      }
+      await commitUpdatesChunked(
+        chunksSnap.docs.map((c) => ({ ref: c.ref, data: { isReadablePublic: readable } }))
+      );
     }
-
-    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1162,24 +1188,26 @@ export async function toggleTrackVisibility(
 ): Promise<void> {
   if (track.kind === 'talk') return; // Talk parts stay per-channel
   const path = `tracks/${track.id}`;
+  const actorIsAdmin = isDompinatorAccount(null, auth.currentUser);
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'tracks', track.id), {
+    await updateDoc(doc(db, 'tracks', track.id), {
       visibility: newVisibility,
       updatedAt: serverTimestamp(),
     });
 
     if (track.storageMode === 'firestore_chunks' && track.chunkCount > 0) {
-      const chunksSnap = await getDocs(
-        query(collection(db, 'tracks', track.id, 'chunks'), where('ownerId', '==', track.ownerId))
-      );
+      const chunksQuery = actorIsAdmin
+        ? query(collection(db, 'tracks', track.id, 'chunks'))
+        : query(
+            collection(db, 'tracks', track.id, 'chunks'),
+            where('ownerId', '==', track.ownerId)
+          );
+      const chunksSnap = await getDocs(chunksQuery);
       const readable = newVisibility === 'public' || track.channelIsPublic;
-      for (const c of chunksSnap.docs) {
-        batch.update(c.ref, { isReadablePublic: readable });
-      }
+      await commitUpdatesChunked(
+        chunksSnap.docs.map((c) => ({ ref: c.ref, data: { isReadablePublic: readable } }))
+      );
     }
-
-    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1240,6 +1268,7 @@ export async function removePlaylistItemFromChannel(
   currentUid?: string
 ): Promise<void> {
   const path = `channels/${channel.id}/playlistItems/${item.id}`;
+  const actorIsAdmin = isDompinatorAccount(null, auth.currentUser);
   try {
     const batch = writeBatch(db);
     batch.delete(doc(db, 'channels', channel.id, 'playlistItems', item.id));
@@ -1255,17 +1284,21 @@ export async function removePlaylistItemFromChannel(
       const trackSnap = await getDoc(doc(db, 'tracks', item.trackId));
       if (
         trackSnap.exists() &&
-        trackSnap.data().ownerId === currentUid &&
+        (trackSnap.data().ownerId === currentUid || actorIsAdmin) &&
         trackSnap.data().channelId === channel.id &&
         trackSnap.data().visibility !== 'public'
       ) {
-        const chunksSnap = await getDocs(collection(db, 'tracks', item.trackId, 'chunks'));
-        const delBatch = writeBatch(db);
-        for (const c of chunksSnap.docs) {
-          delBatch.delete(c.ref);
-        }
-        delBatch.delete(doc(db, 'tracks', item.trackId));
-        await delBatch.commit();
+        const trackOwnerId = String(trackSnap.data().ownerId || currentUid);
+        const chunksQuery = actorIsAdmin
+          ? query(collection(db, 'tracks', item.trackId, 'chunks'))
+          : query(
+              collection(db, 'tracks', item.trackId, 'chunks'),
+              where('ownerId', '==', trackOwnerId)
+            );
+        const chunksSnap = await getDocs(chunksQuery);
+        const delRefs: DocumentReference[] = chunksSnap.docs.map((c) => c.ref);
+        delRefs.push(doc(db, 'tracks', item.trackId));
+        await commitDeletesChunked(delRefs);
         await deleteLocalAudioBlob(item.trackId);
       }
     }
@@ -1274,25 +1307,13 @@ export async function removePlaylistItemFromChannel(
   }
 }
 
-export type PlayCountResult = {
-  counted: boolean;
-  cooldownRemainingMs: number;
-  /** True when nothing was counted because the listener owns the content. */
-  ownContent?: boolean;
-};
-
-/** Listening to your own songs / stations / ADS never counts as a play or stream. */
-function isOwnContent(ownerId: string | undefined | null): boolean {
-  const uid = auth.currentUser?.uid;
-  return Boolean(uid && ownerId && uid === ownerId);
-}
-
 export async function recordChannelPlayWithCooldown(
   channel: RadioChannel
-): Promise<PlayCountResult> {
-  if (isOwnContent(channel.ownerId)) {
-    return { counted: false, cooldownRemainingMs: 0, ownContent: true };
+): Promise<{ counted: boolean; isSelfOwned?: boolean; cooldownRemainingMs: number }> {
+  if (auth.currentUser && auth.currentUser.uid === channel.ownerId) {
+    return { counted: false, isSelfOwned: true, cooldownRemainingMs: 0 };
   }
+
   const remaining = getChannelCooldownRemainingMs(channel.id);
   if (!canCountChannelPlay(channel.id)) {
     return { counted: false, cooldownRemainingMs: remaining };
@@ -1318,10 +1339,11 @@ export async function recordChannelPlayWithCooldown(
 
 export async function recordPodcastPlayWithCooldown(
   podcast: Podcast
-): Promise<PlayCountResult> {
-  if (isOwnContent(podcast.ownerId)) {
-    return { counted: false, cooldownRemainingMs: 0, ownContent: true };
+): Promise<{ counted: boolean; isSelfOwned?: boolean; cooldownRemainingMs: number }> {
+  if (auth.currentUser && auth.currentUser.uid === podcast.ownerId) {
+    return { counted: false, isSelfOwned: true, cooldownRemainingMs: 0 };
   }
+
   const remaining = getChannelCooldownRemainingMs(podcast.id);
   if (!canCountChannelPlay(podcast.id)) {
     return { counted: false, cooldownRemainingMs: remaining };
@@ -1343,10 +1365,11 @@ export async function recordPodcastPlayWithCooldown(
 
 export async function recordTrackStreamWithCooldown(
   track: AudioTrack
-): Promise<PlayCountResult> {
-  if (isOwnContent(track.ownerId)) {
-    return { counted: false, cooldownRemainingMs: 0, ownContent: true };
+): Promise<{ counted: boolean; isSelfOwned?: boolean; cooldownRemainingMs: number }> {
+  if (auth.currentUser && auth.currentUser.uid === track.ownerId) {
+    return { counted: false, isSelfOwned: true, cooldownRemainingMs: 0 };
   }
+
   const remaining = getTrackCooldownRemainingMs(track.id);
   if (!canCountTrackStream(track.id)) {
     return { counted: false, cooldownRemainingMs: remaining };
@@ -1355,8 +1378,15 @@ export async function recordTrackStreamWithCooldown(
   markTrackStreamed(track.id);
   if (!track.isStarterDemo && auth.currentUser) {
     try {
+      const todayKey = getUtcDateKey();
+      const pruned = pruneRecentStreamsMap(track.recentStreamsByDay);
+      const nextRecent = {
+        ...pruned,
+        [todayKey]: (pruned[todayKey] || 0) + 1,
+      };
       await updateDoc(doc(db, 'tracks', track.id), {
         playCount: increment(1),
+        recentStreamsByDay: nextRecent,
         updatedAt: serverTimestamp(),
       });
       await updateDoc(doc(db, 'users', track.ownerId), {
@@ -1378,7 +1408,7 @@ export async function joinChannelPresence(channel: RadioChannel, user: User | nu
       channelId: channel.id,
       ownerId: channel.ownerId,
       channelIsPublic: channel.isPublic,
-      displayName: (user.displayName || 'RDS Listener').slice(0, 80),
+      displayName: (user.displayName || 'Dompify Listener').slice(0, 80),
       lastSeenAt: serverTimestamp(),
     });
   } catch {
@@ -1584,7 +1614,7 @@ export async function uploadSongToProfile(
   await saveAudioBlobLocally(trackId, file);
 
   try {
-    await withTimeout(setDoc(doc(db, 'tracks', trackId), {
+    await setDoc(doc(db, 'tracks', trackId), {
       id: trackId,
       ownerId: user.uid,
       ownerName: profile.username.slice(0, 80),
@@ -1605,7 +1635,7 @@ export async function uploadSongToProfile(
       playCount: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    }), 20000, 'Saving song');
+    });
 
     const isReadablePublic = visibility === 'public';
     await writeTrackChunksBatched(trackId, user.uid, isReadablePublic, chunks);
@@ -1633,24 +1663,8 @@ export async function uploadSongToProfile(
       updatedAtMs: Date.now(),
     };
   } catch (error) {
-    // Best effort: don't leave a half-uploaded song (doc without all its chunks) behind.
-    void cleanupFailedUpload(trackId, chunkCount);
     handleFirestoreError(error, OperationType.CREATE, path);
   }
-}
-
-async function cleanupFailedUpload(trackId: string, chunkCount: number): Promise<void> {
-  try {
-    const refs: DocumentReference[] = [];
-    for (let i = 0; i < chunkCount; i++) {
-      refs.push(doc(db, 'tracks', trackId, 'chunks', `chunk_${i}`));
-    }
-    refs.push(doc(db, 'tracks', trackId));
-    await commitDeletesChunked(refs);
-  } catch {
-    // Ignore cleanup errors
-  }
-  await deleteLocalAudioBlob(trackId);
 }
 
 // ---------- User-Created Audio ADS (.mp3/.m4a max 30s, or .wav < 20s; cap 1 Standard / 3 PRO) ----------
@@ -1833,6 +1847,7 @@ export async function createAudioAd(
 export async function toggleAdActive(ad: AudioAd, nextActive: boolean): Promise<void> {
   if (ad.isActive === nextActive) return;
   const path = `ads/${ad.id}`;
+  const actorIsAdmin = isDompinatorAccount(null, auth.currentUser);
   try {
     const ownerRef = doc(db, 'users', ad.ownerId);
     const ownerSnap = await getDoc(ownerRef);
@@ -1859,17 +1874,17 @@ export async function toggleAdActive(ad: AudioAd, nextActive: boolean): Promise<
         updatedAt: serverTimestamp(),
       });
     }
+    await batch.commit();
 
     if (ad.storageMode === 'firestore_chunks' && ad.chunkCount > 0) {
-      const chunksSnap = await getDocs(
-        query(collection(db, 'ads', ad.id, 'chunks'), where('ownerId', '==', ad.ownerId))
+      const chunksQuery = actorIsAdmin
+        ? query(collection(db, 'ads', ad.id, 'chunks'))
+        : query(collection(db, 'ads', ad.id, 'chunks'), where('ownerId', '==', ad.ownerId));
+      const chunksSnap = await getDocs(chunksQuery);
+      await commitUpdatesChunked(
+        chunksSnap.docs.map((c) => ({ ref: c.ref, data: { isReadablePublic: nextActive } }))
       );
-      for (const c of chunksSnap.docs) {
-        batch.update(c.ref, { isReadablePublic: nextActive });
-      }
     }
-
-    await batch.commit();
   } catch (error) {
     if (error instanceof Error && error.message.includes('MAX')) {
       throw error;
@@ -1880,8 +1895,12 @@ export async function toggleAdActive(ad: AudioAd, nextActive: boolean): Promise<
 
 export async function deleteAudioAd(ad: AudioAd): Promise<void> {
   const path = `ads/${ad.id}`;
+  const actorIsAdmin = isDompinatorAccount(null, auth.currentUser);
   try {
-    const chunksSnap = await getDocs(collection(db, 'ads', ad.id, 'chunks'));
+    const chunksQuery = actorIsAdmin
+      ? query(collection(db, 'ads', ad.id, 'chunks'))
+      : query(collection(db, 'ads', ad.id, 'chunks'), where('ownerId', '==', ad.ownerId));
+    const chunksSnap = await getDocs(chunksQuery);
     if (!chunksSnap.empty) {
       await commitDeletesChunked(chunksSnap.docs.map((c) => c.ref));
     }
@@ -1906,7 +1925,7 @@ export async function deleteAudioAd(ad: AudioAd): Promise<void> {
 }
 
 export async function recordAdStreamWithCooldown(ad: AudioAd): Promise<void> {
-  if (isOwnContent(ad.ownerId)) return;
+  if (auth.currentUser && auth.currentUser.uid === ad.ownerId) return;
   if (!canCountTrackStream(ad.id)) return;
   markTrackStreamed(ad.id);
   if (auth.currentUser && ad.isActive) {
@@ -1919,82 +1938,6 @@ export async function recordAdStreamWithCooldown(ad: AudioAd): Promise<void> {
       // Non-fatal counter update
     }
   }
-}
-
-export interface ResetStatsSummary {
-  songs: number;
-  ads: number;
-  stations: number;
-  users: number;
-}
-
-/**
- * Admin only (Firestore rules enforce this): sets every play / stream counter on the
- * whole site back to 0. Songs + ADS (playCount), stations (totalPlays) and
- * users (totalPlays, totalStreams). Only documents that are not already 0 are written.
- */
-export async function resetAllPlaysAndStreams(): Promise<ResetStatsSummary> {
-  const targets: { ref: DocumentReference; data: Record<string, unknown> }[] = [];
-  const summary: ResetStatsSummary = { songs: 0, ads: 0, stations: 0, users: 0 };
-
-  const [tracksSnap, adsSnap, channelsSnap, usersSnap] = await withTimeout(
-    Promise.all([
-      getDocs(collection(db, 'tracks')),
-      getDocs(collection(db, 'ads')),
-      getDocs(collection(db, 'channels')),
-      getDocs(collection(db, 'users')),
-    ]),
-    60000,
-    'Loading stats'
-  );
-
-  for (const d of tracksSnap.docs) {
-    if (Number(d.data().playCount || 0) !== 0) {
-      targets.push({ ref: d.ref, data: { playCount: 0 } });
-      summary.songs += 1;
-    }
-  }
-  for (const d of adsSnap.docs) {
-    if (Number(d.data().playCount || 0) !== 0) {
-      targets.push({ ref: d.ref, data: { playCount: 0 } });
-      summary.ads += 1;
-    }
-  }
-  for (const d of channelsSnap.docs) {
-    if (Number(d.data().totalPlays || 0) !== 0) {
-      targets.push({ ref: d.ref, data: { totalPlays: 0 } });
-      summary.stations += 1;
-    }
-  }
-  for (const d of usersSnap.docs) {
-    const data = d.data();
-    if (Number(data.totalPlays || 0) !== 0 || Number(data.totalStreams || 0) !== 0) {
-      targets.push({ ref: d.ref, data: { totalPlays: 0, totalStreams: 0 } });
-      summary.users += 1;
-    }
-  }
-
-  const BATCH_LIMIT = 100;
-  for (let start = 0; start < targets.length; start += BATCH_LIMIT) {
-    const slice = targets.slice(start, start + BATCH_LIMIT);
-    try {
-      const batch = writeBatch(db);
-      for (const t of slice) {
-        batch.update(t.ref, { ...t.data, updatedAt: serverTimestamp() });
-      }
-      await withTimeout(batch.commit(), 60000, 'Resetting stats');
-    } catch {
-      // A batch can be rejected as a whole (e.g. rules access-call limits); retry one by one
-      for (const t of slice) {
-        await withTimeout(
-          updateDoc(t.ref, { ...t.data, updatedAt: serverTimestamp() }),
-          20000,
-          'Resetting stats'
-        );
-      }
-    }
-  }
-  return summary;
 }
 
 export async function addAdToChannel(channel: RadioChannel, ad: AudioAd): Promise<void> {
@@ -2278,4 +2221,106 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+const CURRENT_STATS_RESET_EPOCH = 1;
+let activeStatsResetPromise: Promise<boolean> | null = null;
+
+export async function resetAllPlaysAndStreams(
+  actorProfile: UserProfile | null,
+  actorUser: User | null
+): Promise<void> {
+  if (!isDompinatorAccount(actorProfile, actorUser) || !actorUser) {
+    throw new Error('Only Dompinator can reset all plays and streams.');
+  }
+
+  const [usersSnap, channelsSnap, tracksSnap, adsSnap] = await Promise.all([
+    getDocs(collection(db, 'users')),
+    getDocs(collection(db, 'channels')),
+    getDocs(collection(db, 'tracks')),
+    getDocs(collection(db, 'ads')),
+  ]);
+
+  const updates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
+
+  for (const uDoc of usersSnap.docs) {
+    const d = uDoc.data();
+    if (Number(d.totalPlays || 0) !== 0 || Number(d.totalStreams || 0) !== 0) {
+      updates.push({
+        ref: uDoc.ref,
+        data: { totalPlays: 0, totalStreams: 0, updatedAt: serverTimestamp() },
+      });
+    }
+  }
+
+  for (const cDoc of channelsSnap.docs) {
+    const d = cDoc.data();
+    if (Number(d.totalPlays || 0) !== 0) {
+      updates.push({
+        ref: cDoc.ref,
+        data: { totalPlays: 0, updatedAt: serverTimestamp() },
+      });
+    }
+  }
+
+  for (const tDoc of tracksSnap.docs) {
+    const d = tDoc.data();
+    const recent = d.recentStreamsByDay as Record<string, unknown> | undefined;
+    if (Number(d.playCount || 0) !== 0 || (recent && Object.keys(recent).length > 0)) {
+      updates.push({
+        ref: tDoc.ref,
+        data: { playCount: 0, recentStreamsByDay: {}, updatedAt: serverTimestamp() },
+      });
+    }
+  }
+
+  for (const aDoc of adsSnap.docs) {
+    const d = aDoc.data();
+    if (Number(d.playCount || 0) !== 0) {
+      updates.push({
+        ref: aDoc.ref,
+        data: { playCount: 0, updatedAt: serverTimestamp() },
+      });
+    }
+  }
+
+  if (updates.length > 0) {
+    await commitUpdatesChunked(updates);
+  }
+
+  await setDoc(doc(db, 'appState', 'statsReset'), {
+    epoch: CURRENT_STATS_RESET_EPOCH,
+    resetBy: actorUser.uid,
+    resetAt: serverTimestamp(),
+  });
+
+  clearAllCooldowns();
+}
+
+export async function ensureGlobalStatsResetOnce(
+  actorProfile: UserProfile | null,
+  actorUser: User | null
+): Promise<boolean> {
+  if (!isDompinatorAccount(actorProfile, actorUser) || !actorUser) {
+    return false;
+  }
+  if (activeStatsResetPromise) {
+    return activeStatsResetPromise;
+  }
+  activeStatsResetPromise = (async () => {
+    try {
+      const markerSnap = await getDoc(doc(db, 'appState', 'statsReset'));
+      const epoch = markerSnap.exists() ? Number(markerSnap.data()?.epoch || 0) : 0;
+      if (epoch >= CURRENT_STATS_RESET_EPOCH) {
+        return false;
+      }
+      await resetAllPlaysAndStreams(actorProfile, actorUser);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      activeStatsResetPromise = null;
+    }
+  })();
+  return activeStatsResetPromise;
 }

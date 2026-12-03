@@ -6,10 +6,27 @@ interface ConfirmActionModalProps {
   title: string;
   description: string;
   confirmLabel?: string;
+  busyLabel?: string;
   cancelLabel?: string;
   busy?: boolean;
+  errorMessage?: string | null;
   onCancel: () => void;
   onConfirm: () => Promise<void> | void;
+}
+
+function formatActionError(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: string; path?: string };
+      if (parsed.error) {
+        return parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
+      }
+    } catch {
+      // Fall back to raw message
+    }
+  }
+  return trimmed;
 }
 
 export function ConfirmActionModal({
@@ -17,8 +34,10 @@ export function ConfirmActionModal({
   title,
   description,
   confirmLabel = 'Confirm Delete',
+  busyLabel = 'Deleting...',
   cancelLabel = 'Cancel',
   busy = false,
+  errorMessage = null,
   onCancel,
   onConfirm,
 }: ConfirmActionModalProps) {
@@ -52,6 +71,12 @@ export function ConfirmActionModal({
           </div>
         </div>
 
+        {errorMessage && (
+          <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/35 text-xs text-red-200 break-words">
+            {formatActionError(errorMessage)}
+          </div>
+        )}
+
         <div className="flex items-center justify-end gap-3 pt-2 border-t border-emerald-500/15">
           <button
             type="button"
@@ -68,7 +93,7 @@ export function ConfirmActionModal({
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold text-xs cursor-pointer disabled:opacity-50 transition"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>{busy ? 'Deleting...' : confirmLabel}</span>
+            <span>{busy ? busyLabel : confirmLabel}</span>
           </button>
         </div>
       </div>

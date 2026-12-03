@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Play, Plus, Search, Trash2 } from 'lucide-react';
 import { formatDuration } from '../lib/cooldowns';
-import type { AudioTrack, RadioChannel } from '../types/rds';
+import { getTrackLast7DaysStreams, type AudioTrack, type RadioChannel } from '../types/rds';
 import { SongCoverArt } from './HexShieldArt';
 
 interface SongBrowserViewProps {
@@ -68,7 +68,7 @@ export function SongBrowserView({
             Song Browser
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Public .mp3 and .m4a songs (over 1 minute) shared by RDS creators. Talk parts remain private to each individual radio channel. Each listen counts +1 Stream (1-minute cooldown).
+            Public .mp3 and .m4a songs (over 1 minute) shared by Dompify creators. Talk parts remain private to each individual radio channel. Each listen counts +1 Stream (1-minute cooldown).
           </p>
         </div>
 
@@ -184,6 +184,11 @@ export function SongBrowserView({
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-emerald-300">
                       {song.playCount.toLocaleString()}
+                      {getTrackLast7DaysStreams(song) > 0 && (
+                        <span className="block text-[10px] text-slate-400">
+                          +{getTrackLast7DaysStreams(song)} (7d)
+                        </span>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right">
                       <div className="inline-flex items-center gap-2">

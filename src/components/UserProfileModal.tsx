@@ -19,6 +19,7 @@ import {
   Play,
   Power,
   Radio,
+  RotateCcw,
   ShieldAlert,
   Trash2,
   Unlock,
@@ -78,6 +79,7 @@ interface UserProfileModalProps {
   onToggleAdActive: (ad: AudioAd, nextActive: boolean) => Promise<void>;
   onPlayAd: (ad: AudioAd) => void;
   onRequestDeleteAd: (ad: AudioAd) => void;
+  onRequestResetStats?: () => void;
   onSignOut?: () => Promise<void>;
 }
 
@@ -112,6 +114,7 @@ export function UserProfileModal({
   onToggleAdActive,
   onPlayAd,
   onRequestDeleteAd,
+  onRequestResetStats,
   onSignOut,
 }: UserProfileModalProps) {
   const [activeTab, setActiveTab] = useState<ProfileSectionTab>('songs');
@@ -527,6 +530,17 @@ export function UserProfileModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isOwnProfile && viewerIsDompinator && !profile.isStarterDemo && onRequestResetStats && (
+              <button
+                type="button"
+                onClick={onRequestResetStats}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-500/35 text-xs font-semibold text-red-200 hover:bg-red-950/50 cursor-pointer transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset All Plays &amp; Streams
+              </button>
+            )}
+
             {viewerIsDompinator && !profile.isStarterDemo && (
               <button
                 type="button"

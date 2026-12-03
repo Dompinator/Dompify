@@ -18,12 +18,12 @@ export class ErrorBoundary extends React.Component<
   static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
-      message: error.message || 'An unexpected error occurred in RDS.',
+      message: error.message || 'An unexpected error occurred in Dompify.',
     };
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error('RDS ErrorBoundary caught:', error, info);
+    console.error('Dompify ErrorBoundary caught:', error, info);
   }
 
   render() {
@@ -56,7 +56,7 @@ export class ErrorBoundary extends React.Component<
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-sm hover:brightness-110 transition cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-              Reload RDS
+              Reload Dompify
             </button>
           </div>
         </div>

@@ -15,6 +15,7 @@ interface DiscoverViewProps {
   users: UserProfile[];
   podcasts: Podcast[];
   activeAds: AudioAd[];
+  trendingTop30Songs: AudioTrack[];
   channelPlaylists: Record<string, PlaylistItem[]>;
   tracksById: Record<string, AudioTrack>;
   activeChannelId: string | null;
@@ -25,7 +26,6 @@ interface DiscoverViewProps {
   onToggleFavorite: (channel: RadioChannel) => void;
   onOpenChannelMenu: (channel: RadioChannel) => void;
   onRequestDeleteChannel?: (channel: RadioChannel) => void;
-  onRequestResetStats?: () => void;
   onOpenUserProfile: (user: UserProfile) => void;
   onPlayPodcast: (podcast: Podcast) => void;
   onCreateChannelClick: () => void;
@@ -37,6 +37,7 @@ export function DiscoverView({
   users,
   podcasts,
   activeAds,
+  trendingTop30Songs,
   channelPlaylists,
   tracksById,
   activeChannelId,
@@ -47,7 +48,6 @@ export function DiscoverView({
   onToggleFavorite,
   onOpenChannelMenu,
   onRequestDeleteChannel,
-  onRequestResetStats,
   onOpenUserProfile,
   onPlayPodcast,
   onCreateChannelClick,
@@ -108,7 +108,7 @@ export function DiscoverView({
       <section className="relative overflow-hidden rounded-2xl border border-emerald-500/20 bg-[#090F0D]">
         <img
           src={RDS_IMAGES.heroEmeraldHex}
-          alt="DompicRadioSystem hexagonal broadcast shield texture"
+          alt="Dompify hexagonal broadcast shield texture"
           referrerPolicy="no-referrer"
           className="absolute inset-0 w-full h-full object-cover opacity-55"
         />
@@ -119,13 +119,13 @@ export function DiscoverView({
 
         <div className="relative z-10 px-6 py-9 sm:px-10 sm:py-12 max-w-3xl space-y-4">
           <div className="text-xs font-medium text-emerald-300 tracking-wide">
-            DompicRadioSystem · 24/7 Synchronized Radio &amp; Podcast Network
+            Dompify · 24/7 Synchronized Radio, Music &amp; Podcast Network
           </div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold text-white tracking-tight leading-[1.12] text-balance">
             Launch a live radio station or tune into universal broadcasts
           </h1>
           <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
-            Every RDS channel broadcasts on a universal clock so listeners worldwide hear the exact same second in sync. Explore live Radio stations, creator Profiles, and Podcasts.
+            Every Dompify channel broadcasts on a universal clock so listeners worldwide hear the exact same second in sync. Explore live Radio stations, Trending Top 30 stations, creator Profiles, and Podcasts.
           </p>
           <div className="flex flex-wrap items-center gap-3 pt-1">
             <button
@@ -142,15 +142,6 @@ export function DiscoverView({
             >
               Open Song Browser
             </button>
-            {viewerIsDompinator && onRequestResetStats && (
-              <button
-                type="button"
-                onClick={onRequestResetStats}
-                className="px-5 py-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-300 font-medium text-sm hover:border-red-400/70 transition whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Admin: Reset All Plays &amp; Streams
-              </button>
-            )}
           </div>
         </div>
       </section>
@@ -244,10 +235,11 @@ export function DiscoverView({
               const items = (channelPlaylists[ch.id] || []).filter(
                 (it) => it.isActive !== false
               );
-              const songs = items
+              const playlistSongs = items
                 .filter((it) => it.kind === 'song')
                 .map((it) => tracksById[it.trackId])
                 .filter(Boolean);
+              const songs = ch.songSourceMode === 'trending' ? trendingTop30Songs : playlistSongs;
               const talks = items
                 .filter((it) => it.kind === 'talk')
                 .map((it) => tracksById[it.trackId])
@@ -305,7 +297,8 @@ export function DiscoverView({
                           </span>
                         </div>
                         <div className="text-xs text-slate-400 mt-0.5 truncate">
-                          {ch.genre} · Hosted by {ch.ownerName}
+                          {ch.genre}
+                          {ch.songSourceMode === 'trending' ? ' · Trending Top 30' : ''} · Hosted by {ch.ownerName}
                         </div>
                         <p className="text-xs text-slate-300 mt-2 line-clamp-2 leading-relaxed">
                           {ch.tagline || '24/7 synchronized music and talk broadcast.'}
@@ -320,6 +313,8 @@ export function DiscoverView({
                             ? 'Talk Break'
                             : sync.currentSlot?.kind === 'ad'
                             ? 'Ad Break (24/7 Sync)'
+                            : ch.songSourceMode === 'trending'
+                            ? 'Trending Top 30 (24/7 Sync)'
                             : 'On Air (24/7 Sync)'}
                         </span>
                         {sync.currentSlot && (
@@ -460,7 +455,7 @@ export function DiscoverView({
         {category === 'podcasts' && (
           <div className="space-y-4">
             <div className="text-xs text-slate-400">
-              Full Podcast creator tools are coming soon. Listen to featured RDS podcasts below and click Play to open episode details and creator profiles.
+              Full Podcast creator tools are coming soon. Listen to featured Dompify podcasts below and click Play to open episode details and creator profiles.
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               {filteredPodcasts.map((pod) => (

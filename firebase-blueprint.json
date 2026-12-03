@@ -172,6 +172,10 @@
         "layoutPattern": {
           "type": "array"
         },
+        "songSourceMode": {
+          "type": "string",
+          "enum": ["playlist", "trending"]
+        },
         "adsActive": {
           "type": "boolean"
         },
@@ -218,7 +222,6 @@
         "coverType",
         "isPublic",
         "layoutPattern",
-        "adBreakSeconds",
         "activeListeners",
         "totalPlays",
         "songCount",
@@ -380,6 +383,9 @@
         },
         "playCount": {
           "type": "integer"
+        },
+        "recentStreamsByDay": {
+          "type": "object"
         },
         "createdAt": {
           "type": "string",
@@ -735,9 +741,34 @@
         }
       },
       "required": ["adId", "ownerId", "isReadablePublic", "index", "dataBase64"]
+    },
+    "StatsResetState": {
+      "title": "StatsResetState",
+      "description": "Global play/stream reset epoch marker",
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "type": "integer"
+        },
+        "resetBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "resetAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["epoch", "resetBy", "resetAt"]
     }
   },
   "firestore": {
+    "/appState/{stateId}": {
+      "schema": { "$ref": "#/entities/StatsResetState" },
+      "description": "System-wide stats reset markers"
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Public creator profiles storing username, planTier, Plays, Streams, and ban status"

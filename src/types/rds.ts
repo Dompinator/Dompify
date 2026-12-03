@@ -6,6 +6,7 @@ export type StorageMode = 'firestore_chunks' | 'local_indexeddb' | 'synth_preset
 export type CoverType = 'emerald_shield' | 'podcast_mic' | 'hex_grid';
 export type AdBreakDurationSeconds = 60 | 180 | 300;
 export type AdSelectionMode = 'random' | 'selected';
+export type SongSourceMode = 'playlist' | 'trending';
 
 export const AD_BREAK_DURATION_OPTIONS: { value: AdBreakDurationSeconds; label: string }[] = [
   { value: 60, label: '1 minute' },
@@ -32,6 +33,69 @@ export function normalizeAdBreakSeconds(value: unknown): AdBreakDurationSeconds 
   if (num === 180) return 180;
   if (num === 300) return 300;
   return 60;
+}
+
+export function normalizeSongSourceMode(value: unknown): SongSourceMode {
+  return value === 'trending' ? 'trending' : 'playlist';
+}
+
+export function getUtcDateKey(ms = Date.now()): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export function getTrackLast7DaysStreams(track: AudioTrack, nowMs = Date.now()): number {
+  const map = track.recentStreamsByDay;
+  if (!map || typeof map !== 'object') return 0;
+  let total = 0;
+  for (let d = 0; d < 7; d++) {
+    const key = getUtcDateKey(nowMs - d * 86_400_000);
+    const val = Number(map[key] || 0);
+    if (Number.isFinite(val) && val > 0) {
+      total += val;
+    }
+  }
+  return total;
+}
+
+export function pruneRecentStreamsMap(
+  existing: Record<string, number> | undefined,
+  nowMs = Date.now()
+): Record<string, number> {
+  const allowedKeys = new Set<string>();
+  for (let d = 0; d < 14; d++) {
+    allowedKeys.add(getUtcDateKey(nowMs - d * 86_400_000));
+  }
+  const next: Record<string, number> = {};
+  if (existing && typeof existing === 'object') {
+    for (const [k, v] of Object.entries(existing)) {
+      if (allowedKeys.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+        next[k] = Math.floor(v);
+      }
+    }
+  }
+  return next;
+}
+
+export function getTrendingTop30Songs(
+  publicSongs: AudioTrack[],
+  nowMs = Date.now()
+): AudioTrack[] {
+  return publicSongs
+    .filter((t) => t.kind === 'song' && t.visibility === 'public')
+    .map((track) => ({
+      track,
+      streams7d: getTrackLast7DaysStreams(track, nowMs),
+    }))
+    .sort((a, b) => {
+      if (b.streams7d !== a.streams7d) return b.streams7d - a.streams7d;
+      if (b.track.playCount !== a.track.playCount) return b.track.playCount - a.track.playCount;
+      if (b.track.createdAtMs !== a.track.createdAtMs) {
+        return b.track.createdAtMs - a.track.createdAtMs;
+      }
+      return a.track.id.localeCompare(b.track.id);
+    })
+    .slice(0, 30)
+    .map((entry) => entry.track);
 }
 
 export interface UserProfile {
@@ -74,6 +138,7 @@ export interface RadioChannel {
   coverImageURL?: string;
   isPublic: boolean;
   layoutPattern: PatternBlock[];
+  songSourceMode?: SongSourceMode;
   adsActive?: boolean;
   adBreakSeconds: AdBreakDurationSeconds;
   adSelectionMode?: AdSelectionMode;
@@ -141,6 +206,7 @@ export interface AudioTrack {
   synthPresetId?: string;
   coverImageURL?: string;
   playCount: number;
+  recentStreamsByDay?: Record<string, number>;
   isStarterDemo?: boolean;
   createdAtMs: number;
   updatedAtMs: number;

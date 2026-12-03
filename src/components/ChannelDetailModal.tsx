@@ -5,6 +5,7 @@ import {
   AD_BREAK_DURATION_OPTIONS,
   normalizeAdBreakSeconds,
   normalizeRadioGenre,
+  normalizeSongSourceMode,
   RADIO_GENRES,
   type AdBreakDurationSeconds,
   type AdSelectionMode,
@@ -12,6 +13,7 @@ import {
   type PatternBlock,
   type RadioChannel,
   type RadioGenre,
+  type SongSourceMode,
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover } from './HexShieldArt';
@@ -40,6 +42,7 @@ interface ChannelDetailModalProps {
       coverImageURL?: string;
       isPublic: boolean;
       layoutPattern: PatternBlock[];
+      songSourceMode?: SongSourceMode;
       adBreakSeconds?: AdBreakDurationSeconds;
       adSelectionMode?: AdSelectionMode;
     }
@@ -66,6 +69,7 @@ export function ChannelDetailModal({
   const [tagline, setTagline] = useState('');
   const [adBreakSeconds, setAdBreakSeconds] = useState<AdBreakDurationSeconds>(60);
   const [adSelectionMode, setAdSelectionMode] = useState<AdSelectionMode>('random');
+  const [songSourceMode, setSongSourceMode] = useState<SongSourceMode>('playlist');
   const [isPublic, setIsPublic] = useState(true);
   const [coverDraft, setCoverDraft] = useState<string | undefined>(undefined);
   const [saving, setSaving] = useState(false);
@@ -80,6 +84,7 @@ export function ChannelDetailModal({
     setTagline(channel.tagline);
     setAdBreakSeconds(normalizeAdBreakSeconds(channel.adBreakSeconds));
     setAdSelectionMode(channel.adSelectionMode === 'selected' ? 'selected' : 'random');
+    setSongSourceMode(normalizeSongSourceMode(channel.songSourceMode));
     setIsPublic(channel.isPublic);
     setCoverDraft(channel.coverImageURL);
     setErrorMsg(null);
@@ -121,6 +126,7 @@ export function ChannelDetailModal({
         coverImageURL: coverDraft ?? '',
         isPublic,
         layoutPattern: channel.layoutPattern,
+        songSourceMode,
         adBreakSeconds,
         adSelectionMode,
       });
@@ -167,7 +173,7 @@ export function ChannelDetailModal({
               {channel.name}
             </h2>
             <p className="text-xs text-slate-300 mt-1 line-clamp-2">
-              {channel.tagline || '24/7 synchronized RDS radio broadcast.'}
+              {channel.tagline || '24/7 synchronized Dompify radio broadcast.'}
             </p>
             <div className="flex flex-wrap items-center gap-2.5 font-mono tabular-nums text-xs text-slate-400 mt-2">
               <span className="inline-flex items-center gap-1">
@@ -389,6 +395,18 @@ export function ChannelDetailModal({
                 >
                   <option value="random">RANDOM ADS</option>
                   <option value="selected">Selected ADS</option>
+                </select>
+              </label>
+
+              <label className="space-y-1 block sm:col-span-2">
+                <span className="text-[11px] text-slate-400">Song Source</span>
+                <select
+                  value={songSourceMode}
+                  onChange={(e) => setSongSourceMode(normalizeSongSourceMode(e.target.value))}
+                  className="w-full px-3 py-1.5 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs text-white focus:outline-none focus:border-emerald-400"
+                >
+                  <option value="playlist">My Channel Songs</option>
+                  <option value="trending">Trending (Top 30 Popular Songs · Last 7 Days)</option>
                 </select>
               </label>
             </div>

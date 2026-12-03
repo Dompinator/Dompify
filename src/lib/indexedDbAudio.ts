@@ -5,26 +5,7 @@ export const MAX_FIRESTORE_CHUNKS = 150;
 // Multiple of 4 so each chunk can be decoded cleanly without padding misalignment
 const CHUNK_CHAR_SIZE = 700_000;
 
-// IndexedDB requests can silently never settle (blocked upgrade, aborted
-// transaction, quota, private mode). The local copy is only a cache, so every
-// operation is capped and failures are swallowed instead of hanging uploads/deletes.
-const IDB_TIMEOUT_MS = 5000;
-
-function withIdbTimeout<T>(work: Promise<T>, fallback: T): Promise<T> {
-  return new Promise<T>((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), IDB_TIMEOUT_MS);
-    work.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      () => {
-        clearTimeout(timer);
-        resolve(fallback);
-      }
-    );
-  });
-}
+const IDB_TIMEOUT_MS = 1500;
 
 function openAudioDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -32,6 +13,17 @@ function openAudioDb(): Promise<IDBDatabase> {
       reject(new Error('IndexedDB unavailable'));
       return;
     }
+    let settled = false;
+    const finishErr = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    };
+    const timer = setTimeout(() => {
+      finishErr(new Error('IndexedDB open timed out'));
+    }, IDB_TIMEOUT_MS);
+
     const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -39,70 +31,118 @@ function openAudioDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-    req.onblocked = () => reject(new Error('IndexedDB blocked'));
+    req.onblocked = () => {
+      finishErr(new Error('IndexedDB blocked by another tab'));
+    };
+    req.onsuccess = () => {
+      if (settled) {
+        try {
+          req.result.close();
+        } catch {
+          // Ignore close errors
+        }
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(req.result);
+    };
+    req.onerror = () => {
+      finishErr(req.error || new Error('IndexedDB open failed'));
+    };
   });
 }
 
 export async function saveAudioBlobLocally(trackId: string, blob: Blob): Promise<void> {
-  await withIdbTimeout(
-    (async () => {
-      const db = await openAudioDb();
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const tx = db.transaction(STORE_NAME, 'readwrite');
-          tx.objectStore(STORE_NAME).put(blob, trackId);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-          tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
-        });
-      } finally {
-        db.close();
-      }
-    })(),
-    undefined
-  );
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openAudioDb();
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('IndexedDB write timeout')), IDB_TIMEOUT_MS);
+      const tx = db!.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(blob, trackId);
+      tx.oncomplete = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      tx.onerror = () => {
+        clearTimeout(timer);
+        reject(tx.error);
+      };
+      tx.onabort = () => {
+        clearTimeout(timer);
+        reject(tx.error || new Error('IndexedDB write aborted'));
+      };
+    });
+  } catch {
+    // Graceful no-op in restricted browsing contexts
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
 }
 
 export async function getLocalAudioBlob(trackId: string): Promise<Blob | null> {
-  return withIdbTimeout<Blob | null>(
-    (async () => {
-      const db = await openAudioDb();
-      try {
-        return await new Promise<Blob | null>((resolve, reject) => {
-          const tx = db.transaction(STORE_NAME, 'readonly');
-          const req = tx.objectStore(STORE_NAME).get(trackId);
-          req.onsuccess = () => resolve((req.result as Blob) ?? null);
-          req.onerror = () => reject(req.error);
-          tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
-        });
-      } finally {
-        db.close();
-      }
-    })(),
-    null
-  );
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openAudioDb();
+    return await new Promise<Blob | null>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('IndexedDB read timeout')), IDB_TIMEOUT_MS);
+      const tx = db!.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(trackId);
+      req.onsuccess = () => {
+        clearTimeout(timer);
+        resolve((req.result as Blob) ?? null);
+      };
+      req.onerror = () => {
+        clearTimeout(timer);
+        reject(req.error);
+      };
+    });
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
 }
 
 export async function deleteLocalAudioBlob(trackId: string): Promise<void> {
-  await withIdbTimeout(
-    (async () => {
-      const db = await openAudioDb();
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const tx = db.transaction(STORE_NAME, 'readwrite');
-          tx.objectStore(STORE_NAME).delete(trackId);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-          tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
-        });
-      } finally {
-        db.close();
-      }
-    })(),
-    undefined
-  );
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openAudioDb();
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('IndexedDB delete timeout')), IDB_TIMEOUT_MS);
+      const tx = db!.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(trackId);
+      tx.oncomplete = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      tx.onerror = () => {
+        clearTimeout(timer);
+        reject(tx.error);
+      };
+      tx.onabort = () => {
+        clearTimeout(timer);
+        reject(tx.error || new Error('IndexedDB delete aborted'));
+      };
+    });
+  } catch {
+    // Ignore cleanup errors
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
 }
 
 export function fileToBase64Chunks(file: File): Promise<string[]> {
