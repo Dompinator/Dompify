@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth, testConnection } from './lib/firebase';
 import { unlockAudioOnGesture } from './lib/audioUnlock';
-import { STARTER_PODCASTS } from './lib/seedData';
 import { adToAudioTrack, computeUniversalSyncState } from './lib/universalSync';
 import {
+  ACTIVE_LISTENER_TTL_MS,
   addAdToChannel,
   attachPublicTrackToChannel,
   banUserAccount,
@@ -14,13 +14,19 @@ import {
   compressAvatarToDataUrl,
   createAccountWithEmailPassword,
   createAudioAd,
+  createPodcastEpisode,
+  createPodcastShow,
   createRadioChannel,
   deleteAudioAd,
   deleteAudioTrack,
+  deleteChannelChatMessage,
+  deletePodcastEpisode,
+  deletePodcastShow,
   deleteRadioChannel,
   dismissUserWarning,
   ensureGlobalStatsResetOnce,
   ensureUserProfile,
+  heartbeatChannelPresence,
   isDompinatorAccount,
   isUserCurrentlyBanned,
   joinChannelPresence,
@@ -29,13 +35,15 @@ import {
   permanentlyRemoveAccount,
   recordAdStreamWithCooldown,
   recordChannelPlayWithCooldown,
-  recordPodcastPlayWithCooldown,
+  recordPodcastEpisodePlayWithCooldown,
   recordTrackStreamWithCooldown,
   removePlaylistItemFromChannel,
   resetAllPlaysAndStreams,
   resolveAdAudioSource,
+  resolvePodcastEpisodeAudioSource,
   resolveTrackAudioSource,
   saveLocalFavoriteChannelIds,
+  sendChannelChatMessage,
   sendUserWarning,
   setFavoriteChannel,
   signInWithEmailPassword,
@@ -43,10 +51,13 @@ import {
   subscribeActiveAds,
   subscribeAllUsers,
   subscribeChannelListeners,
+  subscribeChannelMessages,
   subscribeChannelTracksAndPlaylist,
   subscribeMyActiveWarnings,
   subscribeMyChannels,
   subscribeMyFavoriteChannelIds,
+  subscribePodcastEpisodes,
+  subscribePodcasts,
   subscribePublicChannels,
   subscribePublicSongs,
   subscribeUserAds,
@@ -71,10 +82,10 @@ import {
   type AudioAd,
   type AudioTrack,
   type ChannelListener,
-  type CoverType,
-  type PatternBlock,
+  type LiveChatMessage,
   type PlaylistItem,
   type Podcast,
+  type PodcastEpisode,
   type RadioChannel,
   type TrackVisibility,
   type UserProfile,
@@ -87,6 +98,8 @@ import { ChannelDetailModal } from './components/ChannelDetailModal';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
 import { DiscoverView } from './components/DiscoverView';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LeaderboardView } from './components/LeaderboardView';
+import { LiveChatPanel } from './components/LiveChatPanel';
 import { LivePlayerDock, type ActivePlayback } from './components/LivePlayerDock';
 import { BannedAccountOverlay, WarningPopupModal } from './components/ModerationOverlays';
 import { MyChannelsView } from './components/MyChannelsView';
@@ -118,17 +131,19 @@ function RDSAppContent() {
   const [firestorePublicSongs, setFirestorePublicSongs] = useState<AudioTrack[]>([]);
   const [activeAds, setActiveAds] = useState<AudioAd[]>([]);
   const [firestoreUsers, setFirestoreUsers] = useState<UserProfile[]>([]);
-  const [podcasts, setPodcasts] = useState<Podcast[]>(STARTER_PODCASTS);
+  const [podcasts, setPodcasts] = useState<Podcast[]>([]);
+  const [activePodcastEpisodes, setActivePodcastEpisodes] = useState<PodcastEpisode[]>([]);
 
   // Favorite radio channels (persisted in Firestore when signed in + localStorage fallback)
   const [favoriteChannelIdsList, setFavoriteChannelIdsList] = useState<string[]>(() =>
     loadLocalFavoriteChannelIds()
   );
 
-  // Per-channel playlists & tracks cache (100% real Firestore records)
+  // Per-channel playlists, live listeners, live chat & tracks cache (100% real Firestore records)
   const [channelPlaylists, setChannelPlaylists] = useState<Record<string, PlaylistItem[]>>({});
   const [tracksById, setTracksById] = useState<Record<string, AudioTrack>>({});
-  const [dashboardListeners, setDashboardListeners] = useState<ChannelListener[]>([]);
+  const [channelListenersMap, setChannelListenersMap] = useState<Record<string, ChannelListener[]>>({});
+  const [liveChatMessages, setLiveChatMessages] = useState<LiveChatMessage[]>([]);
 
   // Universal 24/7 Clock
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -140,6 +155,8 @@ function RDSAppContent() {
     | { kind: 'song'; track: AudioTrack }
     | { kind: 'channel'; channel: RadioChannel }
     | { kind: 'ad'; ad: AudioAd }
+    | { kind: 'podcast'; podcast: Podcast }
+    | { kind: 'podcast_episode'; podcast: Podcast; episode: PodcastEpisode }
     | { kind: 'reset_stats' }
     | null
   >(null);
@@ -206,7 +223,7 @@ function RDSAppContent() {
     };
   }, []);
 
-  // Subscribe to public channels, public songs, active ADS, and public user profiles
+  // Subscribe to public channels, public songs, active ADS, podcasts, and public user profiles
   useEffect(() => {
     const unsubCh = subscribePublicChannels(setFirestorePublicChannels);
     const unsubSongs = subscribePublicSongs((list) => {
@@ -221,11 +238,13 @@ function RDSAppContent() {
     });
     const unsubAds = subscribeActiveAds(setActiveAds);
     const unsubUsers = subscribeAllUsers(setFirestoreUsers);
+    const unsubPodcasts = subscribePodcasts(setPodcasts);
     return () => {
       unsubCh();
       unsubSongs();
       unsubAds();
       unsubUsers();
+      unsubPodcasts();
     };
   }, []);
 
@@ -344,20 +363,113 @@ function RDSAppContent() {
     };
   }, [channelSubTargetsKey]);
 
+  // Subscribe to episodes when a Podcast show modal is open
   useEffect(() => {
-    if (!selectedDashboardChannelId) {
-      setDashboardListeners([]);
+    if (!activePodcastDetail) {
+      setActivePodcastEpisodes([]);
       return;
     }
-    const ch = myChannels.find((c) => c.id === selectedDashboardChannelId);
-    if (!ch || ch.isStarterDemo) return;
-    return subscribeChannelListeners(
+    return subscribePodcastEpisodes(activePodcastDetail.id, setActivePodcastEpisodes);
+  }, [activePodcastDetail?.id]);
+
+  // Real-time live listeners subscriptions across all known public, owned, and active channels
+  const listenerSubTargets = useMemo(() => {
+    const map = new Map<string, { id: string; ownerId: string; isPublic: boolean }>();
+    firestorePublicChannels.forEach((c) => {
+      map.set(c.id, { id: c.id, ownerId: c.ownerId, isPublic: c.isPublic });
+    });
+    myChannels.forEach((c) => {
+      map.set(c.id, { id: c.id, ownerId: c.ownerId, isPublic: c.isPublic });
+    });
+    if (playback?.mode === 'channel' && playback.channel) {
+      map.set(playback.channel.id, {
+        id: playback.channel.id,
+        ownerId: playback.channel.ownerId,
+        isPublic: playback.channel.isPublic,
+      });
+    }
+    return Array.from(map.values());
+  }, [firestorePublicChannels, myChannels, playback?.mode, playback?.channel?.id]);
+
+  const listenerSubTargetsKey = listenerSubTargets
+    .map((t) => `${t.id}:${t.isPublic ? '1' : '0'}:${t.ownerId}`)
+    .sort()
+    .join(',');
+
+  useEffect(() => {
+    const unsubs = listenerSubTargets.map((t) =>
+      subscribeChannelListeners(
+        t.id,
+        t.ownerId,
+        viewerIsDompinator,
+        (list) => {
+          setChannelListenersMap((prev) => ({ ...prev, [t.id]: list }));
+        },
+        t.isPublic
+      )
+    );
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [listenerSubTargetsKey, viewerIsDompinator]);
+
+  const trueListenersByChannelId = useMemo(() => {
+    const result: Record<string, number> = {};
+    const tunedChId = playback?.mode === 'channel' ? playback.channel?.id || null : null;
+    for (const t of listenerSubTargets) {
+      const raw = channelListenersMap[t.id] || [];
+      const activeList = raw.filter((l) => nowMs - l.lastSeenAtMs < ACTIVE_LISTENER_TTL_MS);
+      let count = activeList.length;
+      if (tunedChId === t.id) {
+        if (user) {
+          if (!activeList.some((l) => l.listenerId === user.uid)) {
+            count += 1;
+          }
+        } else {
+          count = Math.max(1, count);
+        }
+      }
+      result[t.id] = count;
+    }
+    return result;
+  }, [listenerSubTargets, channelListenersMap, nowMs, playback?.mode, playback?.channel?.id, user?.uid]);
+
+  // Subscribe to LIVE Chat messages when listening to any channel
+  useEffect(() => {
+    if (playback?.mode !== 'channel' || !playback.channel) {
+      setLiveChatMessages([]);
+      return;
+    }
+    const ch = playback.channel;
+    return subscribeChannelMessages(
       ch.id,
+      ch.isPublic,
       ch.ownerId,
       viewerIsDompinator,
-      setDashboardListeners
+      setLiveChatMessages
     );
-  }, [selectedDashboardChannelId, myChannels, viewerIsDompinator]);
+  }, [playback?.mode, playback?.channel?.id, playback?.channel?.isPublic, viewerIsDompinator]);
+
+  // Keep true live presence alive with a 20s heartbeat + clean leave on tab close
+  useEffect(() => {
+    if (playback?.mode !== 'channel' || !playback.channel || !user) return;
+    const ch = playback.channel;
+    const interval = window.setInterval(() => {
+      void heartbeatChannelPresence(ch, user, profile?.username);
+    }, 20_000);
+    const handleUnload = () => {
+      if (activeChannelRef.current) {
+        void leaveChannelPresence(activeChannelRef.current, user);
+      }
+    };
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
+    };
+  }, [playback?.mode, playback?.channel?.id, user?.uid, profile?.username]);
 
   // Global 24/7 Wall-Clock Tick
   useEffect(() => {
@@ -519,6 +631,8 @@ function RDSAppContent() {
       | { kind: 'song'; track: AudioTrack }
       | { kind: 'channel'; channel: RadioChannel }
       | { kind: 'ad'; ad: AudioAd }
+      | { kind: 'podcast'; podcast: Podcast }
+      | { kind: 'podcast_episode'; podcast: Podcast; episode: PodcastEpisode }
       | { kind: 'reset_stats' }
   ) => {
     setConfirmError(null);
@@ -595,7 +709,7 @@ function RDSAppContent() {
       showNotice(`Tuned into ${channel.name} · +1 Play counted (24/7 synced).`);
     }
 
-    await joinChannelPresence(channel, user);
+    await joinChannelPresence(channel, user, profile?.username);
   };
 
   const handlePlaySong = async (track: AudioTrack) => {
@@ -711,58 +825,84 @@ function RDSAppContent() {
     );
   };
 
-  const handlePlayPodcast = async (podcast: Podcast) => {
+  const handlePlayPodcastEpisode = async (podcast: Podcast, episode: PodcastEpisode) => {
     unlockAudioOnGesture();
-    setActivePodcastDetail(podcast);
 
     if (activeChannelRef.current) {
       void leaveChannelPresence(activeChannelRef.current, user);
       activeChannelRef.current = null;
     }
-    lastLoadedTrackIdRef.current = podcast.id;
+    lastLoadedTrackIdRef.current = episode.id;
 
     const syntheticTrack: AudioTrack = {
-      id: podcast.id,
-      ownerId: podcast.ownerId,
-      ownerName: podcast.ownerUsername,
+      id: episode.id,
+      ownerId: episode.ownerId,
+      ownerName: episode.ownerName,
       channelId: 'podcast',
-      channelName: 'Dompify Podcast',
+      channelName: podcast.id,
       channelIsPublic: true,
       kind: 'talk',
-      title: podcast.title,
-      artistOrHost: podcast.ownerUsername,
-      fileName: 'podcast.m4a',
-      mimeType: 'audio/mp4',
-      fileSizeBytes: 0,
-      durationSeconds: podcast.durationSeconds,
+      title: episode.title,
+      artistOrHost: `${podcast.title} · Ep #${episode.episodeNumber}`,
+      fileName: episode.fileName,
+      mimeType: episode.mimeType,
+      fileSizeBytes: episode.fileSizeBytes,
+      durationSeconds: episode.durationSeconds,
       visibility: 'public',
-      storageMode: 'synth_preset',
-      chunkCount: 0,
-      synthPresetId: podcast.synthPresetId || 'shield_signal_talk',
-      playCount: podcast.plays,
-      isStarterDemo: true,
-      createdAtMs: podcast.createdAtMs,
-      updatedAtMs: podcast.createdAtMs,
+      storageMode: episode.storageMode,
+      chunkCount: episode.chunkCount,
+      synthPresetId: episode.synthPresetId,
+      coverImageURL: podcast.coverImageURL,
+      playCount: episode.playCount,
+      isStarterDemo: podcast.isStarterDemo,
+      createdAtMs: episode.createdAtMs,
+      updatedAtMs: episode.updatedAtMs,
     };
 
     setPlayback({
       mode: 'track',
       track: syntheticTrack,
       audioUrl: null,
-      synthPresetId: podcast.synthPresetId || 'shield_signal_talk',
+      synthPresetId: null,
       revokeOnCleanup: false,
-      isLoading: false,
+      isLoading: true,
+      playbackError: null,
     });
     setIsPlaying(true);
 
-    const res = await recordPodcastPlayWithCooldown(podcast);
-    if (res.counted) {
+    const res = await recordPodcastEpisodePlayWithCooldown(podcast, episode);
+    if (res.isSelfOwned) {
+      showNotice(`Playing "${episode.title}" (own podcast plays are not counted).`);
+    } else if (res.counted) {
+      setActivePodcastEpisodes((prev) =>
+        prev.map((ep) =>
+          ep.id === episode.id ? { ...ep, playCount: ep.playCount + 1 } : ep
+        )
+      );
       setPodcasts((prev) =>
-        prev.map((p) => (p.id === podcast.id ? { ...p, plays: p.plays + 1 } : p))
+        prev.map((p) =>
+          p.id === podcast.id ? { ...p, totalPlays: p.totalPlays + 1 } : p
+        )
       );
-      setActivePodcastDetail((curr) =>
-        curr && curr.id === podcast.id ? { ...curr, plays: curr.plays + 1 } : curr
-      );
+    }
+
+    try {
+      const src = await resolvePodcastEpisodeAudioSource(podcast.id, episode);
+      setPlayback((prev) => {
+        if (!prev || prev.mode !== 'track' || prev.track?.id !== episode.id) return prev;
+        return {
+          ...prev,
+          audioUrl: src.kind === 'url' ? src.url : null,
+          synthPresetId: src.kind === 'synth' ? src.presetId : null,
+          revokeOnCleanup: src.kind === 'url' ? src.revoke : false,
+          isLoading: false,
+          playbackError: null,
+        };
+      });
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Unable to load this episode audio.');
+      setIsPlaying(false);
+      setPlayback(null);
     }
   };
 
@@ -839,6 +979,21 @@ function RDSAppContent() {
           await safeStop();
         }
         showNotice(`Permanently removed account "${target.username}" and all its content.`);
+      } else if (confirmModal.kind === 'podcast') {
+        const pod = confirmModal.podcast;
+        await deletePodcastShow(pod);
+        if (activePodcastDetail?.id === pod.id) setActivePodcastDetail(null);
+        if (playback?.track?.channelId === 'podcast' && playback.track.channelName === pod.id) {
+          await safeStop();
+        }
+        showNotice(`Deleted podcast "${pod.title}".`);
+      } else if (confirmModal.kind === 'podcast_episode') {
+        const { podcast: pod, episode: ep } = confirmModal;
+        await deletePodcastEpisode(pod, ep);
+        if (playback?.track?.id === ep.id) {
+          await safeStop();
+        }
+        showNotice(`Deleted episode "${ep.title}".`);
       } else if (confirmModal.kind === 'reset_stats') {
         await resetAllPlaysAndStreams(profile, user);
         setTracksById((prev) => {
@@ -880,9 +1035,17 @@ function RDSAppContent() {
     );
   }, [activeChannelMenu, myChannels, publicChannels]);
 
+  const syncedPodcastDetail = useMemo(
+    () =>
+      activePodcastDetail
+        ? podcasts.find((p) => p.id === activePodcastDetail.id) || activePodcastDetail
+        : null,
+    [activePodcastDetail, podcasts]
+  );
+
   const handleOpenTrackOrPodcastMenu = (t: AudioTrack) => {
     if (t.channelId === 'podcast') {
-      const pod = podcasts.find((p) => p.id === t.id);
+      const pod = podcasts.find((p) => p.id === t.channelName || p.id === t.id);
       if (pod) {
         setActivePodcastDetail(pod);
         return;
@@ -952,9 +1115,11 @@ function RDSAppContent() {
             activeAds={activeAds}
             channelPlaylists={channelPlaylists}
             tracksById={tracksById}
+            trueListenersByChannelId={trueListenersByChannelId}
             trendingTop30Songs={trendingTop30Songs}
             activeChannelId={playback?.mode === 'channel' ? playback.channel?.id || null : null}
             favoriteChannelIds={favoriteChannelIds}
+            isSignedIn={Boolean(user)}
             viewerIsDompinator={viewerIsDompinator}
             nowMs={nowMs}
             onTuneIn={(ch) => void handleTuneIn(ch)}
@@ -962,7 +1127,13 @@ function RDSAppContent() {
             onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
             onRequestDeleteChannel={(ch) => openConfirmModal({ kind: 'channel', channel: ch })}
             onOpenUserProfile={(u) => setViewingProfile(u)}
-            onPlayPodcast={(pod) => void handlePlayPodcast(pod)}
+            onOpenPodcast={(pod) => setActivePodcastDetail(pod)}
+            onCreatePodcast={async (input) => {
+              if (!user || !profile) throw new Error('Sign in required.');
+              const created = await createPodcastShow(user, profile, input);
+              showNotice(`Created podcast "${created.title}". Add your first episode now!`);
+              return created;
+            }}
             onCreateChannelClick={() => {
               if (!user) {
                 setAuthModalOpen(true);
@@ -973,6 +1144,24 @@ function RDSAppContent() {
               }
             }}
             onOpenSongBrowser={() => setActiveSection('song_browser')}
+            onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        )}
+
+        {activeSection === 'leaderboard' && (
+          <LeaderboardView
+            publicSongs={publicSongs}
+            users={allUsers}
+            channels={publicChannels}
+            trueListenersByChannelId={trueListenersByChannelId}
+            activeChannelId={playback?.mode === 'channel' ? playback.channel?.id || null : null}
+            activeTrackId={playback?.mode === 'track' ? playback.track?.id || null : null}
+            nowMs={nowMs}
+            onPlaySong={(t) => void handlePlaySong(t)}
+            onOpenSongMenu={(t) => setActiveSongMenu(t)}
+            onOpenUserProfile={(u) => setViewingProfile(u)}
+            onTuneIn={(ch) => void handleTuneIn(ch)}
+            onOpenChannelMenu={(ch) => setActiveChannelMenu(ch)}
           />
         )}
 
@@ -1056,7 +1245,9 @@ function RDSAppContent() {
             publicTracks={publicSongs}
             trendingTop30Songs={trendingTop30Songs}
             activeAds={activeAds}
-            listeners={dashboardListeners}
+            listeners={(channelListenersMap[dashboardChannel.id] || []).filter(
+              (l) => nowMs - l.lastSeenAtMs < ACTIVE_LISTENER_TTL_MS
+            )}
             nowMs={nowMs}
             onBack={() => setSelectedDashboardChannelId(null)}
             onTuneIn={(ch) => void handleTuneIn(ch)}
@@ -1116,6 +1307,38 @@ function RDSAppContent() {
         )}
       </SidebarLayout>
 
+      {/* Automatically visible on right while listening to any radio channel */}
+      {playback?.mode === 'channel' && playback.channel && (
+        <LiveChatPanel
+          channel={playback.channel}
+          messages={liveChatMessages}
+          trueListenerCount={
+            trueListenersByChannelId[playback.channel.id] ?? playback.channel.activeListeners
+          }
+          isSignedIn={Boolean(user)}
+          currentUserId={user?.uid || null}
+          profile={profile}
+          viewerIsDompinator={viewerIsDompinator}
+          isCurrentUserBanned={currentUserIsBanned}
+          onSendMessage={async (text) => {
+            if (!user || !profile || !playback.channel) {
+              setAuthModalOpen(true);
+              return;
+            }
+            await sendChannelChatMessage(playback.channel, user, profile, text);
+          }}
+          onDeleteMessage={async (messageId) => {
+            if (!playback.channel) return;
+            await deleteChannelChatMessage(playback.channel.id, messageId);
+          }}
+          onOpenAuth={() => setAuthModalOpen(true)}
+          onOpenUserProfileByUid={(uid) => {
+            const found = allUsers.find((u) => u.uid === uid);
+            if (found) setViewingProfile(found);
+          }}
+        />
+      )}
+
       <LivePlayerDock
         playback={playback}
         isPlaying={isPlaying}
@@ -1157,10 +1380,19 @@ function RDSAppContent() {
       />
 
       <PodcastDetailModal
-        podcast={activePodcastDetail}
+        podcast={syncedPodcastDetail}
+        episodes={activePodcastEpisodes}
         creatorProfile={
-          activePodcastDetail
-            ? allUsers.find((u) => u.uid === activePodcastDetail.ownerId) || null
+          syncedPodcastDetail
+            ? allUsers.find((u) => u.uid === syncedPodcastDetail.ownerId) || null
+            : null
+        }
+        isOwner={Boolean(user && syncedPodcastDetail && user.uid === syncedPodcastDetail.ownerId)}
+        viewerIsDompinator={viewerIsDompinator}
+        isSignedIn={Boolean(user)}
+        activeEpisodeId={
+          playback?.mode === 'track' && playback.track?.channelId === 'podcast'
+            ? playback.track.id
             : null
         }
         onClose={() => setActivePodcastDetail(null)}
@@ -1169,7 +1401,16 @@ function RDSAppContent() {
           setActivePodcastDetail(null);
           if (found) setViewingProfile(found);
         }}
-        onPlayAudio={(pod) => void handlePlayPodcast(pod)}
+        onPlayEpisode={(pod, ep) => void handlePlayPodcastEpisode(pod, ep)}
+        onCreateEpisode={async (pod, file, title, description) => {
+          if (!user || !profile) throw new Error('Sign in required.');
+          await createPodcastEpisode(user, profile, pod, file, title, description);
+          showNotice(`Saved episode "${title}" to "${pod.title}".`);
+        }}
+        onRequestDeleteEpisode={(pod, ep) =>
+          openConfirmModal({ kind: 'podcast_episode', podcast: pod, episode: ep })
+        }
+        onRequestDeletePodcast={(pod) => openConfirmModal({ kind: 'podcast', podcast: pod })}
       />
 
       <SongDetailModal
@@ -1229,6 +1470,9 @@ function RDSAppContent() {
         isOwner={Boolean(user && syncedChannelMenu && user.uid === syncedChannelMenu.ownerId)}
         viewerIsDompinator={viewerIsDompinator}
         isFavorite={Boolean(syncedChannelMenu && favoriteChannelIds.has(syncedChannelMenu.id))}
+        trueListenerCount={
+          syncedChannelMenu ? trueListenersByChannelId[syncedChannelMenu.id] : undefined
+        }
         onClose={() => setActiveChannelMenu(null)}
         onOpenCreatorProfile={(creatorId) => {
           const found = allUsers.find((u) => u.uid === creatorId);
@@ -1259,6 +1503,7 @@ function RDSAppContent() {
         userPodcasts={syncedProfilePodcasts}
         userAds={viewingProfileAds}
         favoriteChannelIds={favoriteChannelIds}
+        trueListenersByChannelId={trueListenersByChannelId}
         onClose={() => setViewingProfile(null)}
         onPromotePro={async (target, nextTier) => {
           await updateUserPlanTier(target.uid, nextTier);
@@ -1338,7 +1583,7 @@ function RDSAppContent() {
         onRequestDeleteChannel={(ch) => openConfirmModal({ kind: 'channel', channel: ch })}
         onPlayPodcast={(pod) => {
           setViewingProfile(null);
-          void handlePlayPodcast(pod);
+          setActivePodcastDetail(pod);
         }}
         onUploadAd={async (file, title, sponsorName, startActive, coverImageURL) => {
           if (!user || !profile) return;
@@ -1395,19 +1640,27 @@ function RDSAppContent() {
             ? `Delete Radio Station "${confirmModal.channel.name}"?`
             : confirmModal?.kind === 'ad'
             ? `Delete AD "${confirmModal.ad.title}"?`
+            : confirmModal?.kind === 'podcast'
+            ? `Delete Podcast "${confirmModal.podcast.title}"?`
+            : confirmModal?.kind === 'podcast_episode'
+            ? `Delete Episode "${confirmModal.episode.title}"?`
             : confirmModal?.kind === 'song'
             ? `Delete Song "${confirmModal.track.title}"?`
             : 'Confirm Deletion'
         }
         description={
           confirmModal?.kind === 'reset_stats'
-            ? 'This resets total plays, total song streams, AD plays, and 7-day Trending stream buckets across all users, radio channels, songs, and ADS back to 0. Self-plays and self-streams remain blocked.'
+            ? 'This resets total plays, total song streams, AD plays, Podcast plays, and 7-day Trending stream buckets across all users, radio channels, songs, podcasts, and ADS back to 0. Self-plays and self-streams remain blocked.'
             : confirmModal?.kind === 'account'
             ? `This permanently deletes @${confirmModal.user.username}'s account, profile, radio stations, uploaded songs, ADS, and audio data from the server and website. This action cannot be undone.`
             : confirmModal?.kind === 'channel'
             ? `This permanently deletes the radio station "${confirmModal.channel.name}" (${confirmModal.channel.frequency}), frees its FM frequency, and removes its private segments from the server.`
             : confirmModal?.kind === 'ad'
             ? `This permanently deletes the AD "${confirmModal.ad.title}" and its audio data from the server and website.`
+            : confirmModal?.kind === 'podcast'
+            ? `This permanently deletes the podcast "${confirmModal.podcast.title}" and all of its episodes from the server and website.`
+            : confirmModal?.kind === 'podcast_episode'
+            ? `This permanently deletes the episode "${confirmModal.episode.title}" and its audio from "${confirmModal.podcast.title}".`
             : confirmModal?.kind === 'song'
             ? `This permanently deletes "${confirmModal.track.title}" and its audio data from the server and website.`
             : ''
@@ -1421,6 +1674,10 @@ function RDSAppContent() {
             ? 'Delete Radio Station'
             : confirmModal?.kind === 'ad'
             ? 'Delete AD'
+            : confirmModal?.kind === 'podcast'
+            ? 'Delete Podcast'
+            : confirmModal?.kind === 'podcast_episode'
+            ? 'Delete Episode'
             : 'Delete Song'
         }
         onCancel={() => {

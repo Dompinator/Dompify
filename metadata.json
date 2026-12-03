@@ -1,6 +1,6 @@
 {
   "name": "DompicRadioSystem (RDS)",
   "description": "Public radio and podcast broadcasting network where creators build custom stations, upload .mp3 and .m4a audio, curate public libraries, and stream live.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

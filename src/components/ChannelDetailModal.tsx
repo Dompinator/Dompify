@@ -25,6 +25,7 @@ interface ChannelDetailModalProps {
   isOwner: boolean;
   viewerIsDompinator?: boolean;
   isFavorite?: boolean;
+  trueListenerCount?: number;
   onClose: () => void;
   onOpenCreatorProfile: (creatorId: string) => void;
   onTuneIn: (channel: RadioChannel) => void;
@@ -55,6 +56,7 @@ export function ChannelDetailModal({
   isOwner,
   viewerIsDompinator = false,
   isFavorite = false,
+  trueListenerCount,
   onClose,
   onOpenCreatorProfile,
   onTuneIn,
@@ -176,9 +178,9 @@ export function ChannelDetailModal({
               {channel.tagline || '24/7 synchronized Dompify radio broadcast.'}
             </p>
             <div className="flex flex-wrap items-center gap-2.5 font-mono tabular-nums text-xs text-slate-400 mt-2">
-              <span className="inline-flex items-center gap-1">
+              <span className="inline-flex items-center gap-1" title="Live active listeners">
                 <Headphones className="w-3.5 h-3.5 text-emerald-400" />
-                {channel.activeListeners}
+                {trueListenerCount ?? channel.activeListeners}
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-emerald-300">

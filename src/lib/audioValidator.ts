@@ -1,4 +1,4 @@
-export type AudioUploadRole = 'song' | 'talk' | 'ad';
+export type AudioUploadRole = 'song' | 'talk' | 'ad' | 'podcast';
 
 export interface ValidatedAudioFile {
   ok: boolean;
@@ -195,6 +195,10 @@ export async function validateAudioUploadForRole(
     throw new Error(
       `ADS cannot exceed 30 seconds (this file is ${Math.ceil(rawSeconds)}s).`
     );
+  }
+
+  if (role === 'podcast' && !wav && rawSeconds > 7200) {
+    throw new Error('Podcast episodes cannot exceed 2 hours.');
   }
 
   let durationSeconds: number;

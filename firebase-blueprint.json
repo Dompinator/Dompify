@@ -232,7 +232,7 @@
     },
     "Podcast": {
       "title": "Podcast",
-      "description": "Podcast episode entry with creator reference and play counter",
+      "description": "Podcast show container holding episodes uploaded via sound file or browser mic recording",
       "type": "object",
       "properties": {
         "id": {
@@ -247,39 +247,44 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "ownerUsername": {
+        "ownerName": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 32
+          "maxLength": 80
         },
         "ownerPhotoURL": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 150000
         },
         "title": {
           "type": "string",
           "minLength": 2,
-          "maxLength": 100
+          "maxLength": 80
         },
         "description": {
           "type": "string",
-          "maxLength": 240
+          "maxLength": 400
         },
         "category": {
           "type": "string",
+          "minLength": 1,
           "maxLength": 40
         },
-        "durationSeconds": {
-          "type": "integer"
-        },
-        "plays": {
-          "type": "integer"
-        },
-        "synthPresetId": {
+        "coverImageURL": {
           "type": "string",
-          "maxLength": 40
+          "maxLength": 150000
+        },
+        "episodeCount": {
+          "type": "integer"
+        },
+        "totalPlays": {
+          "type": "integer"
         },
         "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
@@ -287,14 +292,197 @@
       "required": [
         "id",
         "ownerId",
-        "ownerUsername",
+        "ownerName",
         "title",
         "description",
         "category",
-        "durationSeconds",
-        "plays",
-        "createdAt"
+        "episodeCount",
+        "totalPlays",
+        "createdAt",
+        "updatedAt"
       ]
+    },
+    "PodcastEpisode": {
+      "title": "PodcastEpisode",
+      "description": "Audio episode inside a podcast created from a sound file or microphone recording",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "podcastId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "episodeNumber": {
+          "type": "integer"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 140,
+          "pattern": "^.*\\.(mp3|m4a|wav)$"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["audio/mpeg", "audio/mp3", "audio/mp4", "audio/x-m4a", "audio/aac", "audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave"]
+        },
+        "fileSizeBytes": {
+          "type": "integer"
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "storageMode": {
+          "type": "string",
+          "enum": ["firestore_chunks", "local_indexeddb", "synth_preset"]
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "synthPresetId": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "playCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "podcastId",
+        "ownerId",
+        "ownerName",
+        "title",
+        "description",
+        "episodeNumber",
+        "fileName",
+        "mimeType",
+        "fileSizeBytes",
+        "durationSeconds",
+        "storageMode",
+        "chunkCount",
+        "playCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PodcastEpisodeChunk": {
+      "title": "PodcastEpisodeChunk",
+      "description": "Chunked base64 audio payload for a podcast episode",
+      "type": "object",
+      "properties": {
+        "podcastId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "episodeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isReadablePublic": {
+          "type": "boolean"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800000
+        }
+      },
+      "required": ["podcastId", "episodeId", "ownerId", "isReadablePublic", "index", "dataBase64"]
+    },
+    "LiveChatMessage": {
+      "title": "LiveChatMessage",
+      "description": "Real-time LIVE Chat message inside a radio channel",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelIsPublic": {
+          "type": "boolean"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "senderPhotoURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 280
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "channelId", "channelIsPublic", "senderId", "senderName", "text", "createdAt"]
     },
     "AudioTrack": {
       "title": "AudioTrack",
@@ -805,9 +993,21 @@
       "schema": { "$ref": "#/entities/ChannelListener" },
       "description": "Active listener presence records for a channel"
     },
+    "/channels/{channelId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/LiveChatMessage" },
+      "description": "Real-time LIVE Chat messages for a radio channel"
+    },
     "/podcasts/{podcastId}": {
       "schema": { "$ref": "#/entities/Podcast" },
-      "description": "Podcast directory entries with creator reference and play counts"
+      "description": "Podcast shows with creator reference, episode count, and total play count"
+    },
+    "/podcasts/{podcastId}/episodes/{episodeId}": {
+      "schema": { "$ref": "#/entities/PodcastEpisode" },
+      "description": "Podcast episodes created from sound files or browser mic recordings"
+    },
+    "/podcasts/{podcastId}/episodes/{episodeId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/PodcastEpisodeChunk" },
+      "description": "Chunked base64 audio payloads for podcast episode playback"
     },
     "/tracks/{trackId}": {
       "schema": { "$ref": "#/entities/AudioTrack" },

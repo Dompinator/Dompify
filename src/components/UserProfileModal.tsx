@@ -45,6 +45,7 @@ interface UserProfileModalProps {
   userPodcasts: Podcast[];
   userAds: AudioAd[];
   favoriteChannelIds: Set<string>;
+  trueListenersByChannelId?: Record<string, number>;
   onClose: () => void;
   onPromotePro: (targetUser: UserProfile, nextTier: 'pro' | 'standard') => Promise<void>;
   onSendWarning: (targetUser: UserProfile, message: string) => Promise<void>;
@@ -92,6 +93,7 @@ export function UserProfileModal({
   userPodcasts,
   userAds,
   favoriteChannelIds,
+  trueListenersByChannelId,
   onClose,
   onPromotePro,
   onSendWarning,
@@ -1050,7 +1052,7 @@ export function UserProfileModal({
                                 <span aria-hidden="true">·</span>
                                 <span className="inline-flex items-center gap-1">
                                   <Headphones className="w-3 h-3 text-emerald-400" />
-                                  {ch.activeListeners}
+                                  {trueListenersByChannelId?.[ch.id] ?? ch.activeListeners}
                                 </span>
                                 <span aria-hidden="true">·</span>
                                 <span>{ch.totalPlays.toLocaleString()} plays</span>
@@ -1103,12 +1105,12 @@ export function UserProfileModal({
                   <h3 className="font-display text-base font-semibold text-white">
                     Podcasts ({userPodcasts.length})
                   </h3>
-                  <span className="text-xs text-slate-400">Full Podcast publishing coming soon</span>
+                  <span className="text-xs text-slate-400">Click to open episode list</span>
                 </div>
 
                 {userPodcasts.length === 0 ? (
                   <p className="text-xs text-slate-400 py-1">
-                    No podcasts published yet. Creator podcast uploads are coming soon.
+                    No podcasts published yet. Create one in Discover → Podcasts.
                   </p>
                 ) : (
                   <div className="divide-y divide-emerald-500/10 max-h-44 overflow-y-auto">
@@ -1118,13 +1120,22 @@ export function UserProfileModal({
                         className="py-2.5 flex items-center justify-between gap-3 text-sm"
                       >
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-9 h-9 rounded-md rds-emerald-material text-slate-950 flex items-center justify-center shrink-0">
-                            <Mic className="w-4 h-4" />
-                          </div>
+                          {pod.coverImageURL ? (
+                            <img
+                              src={pod.coverImageURL}
+                              alt={pod.title}
+                              className="w-9 h-9 rounded-md object-cover border border-emerald-500/30 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-md rds-emerald-material text-slate-950 flex items-center justify-center shrink-0">
+                              <Mic className="w-4 h-4" />
+                            </div>
+                          )}
                           <div className="min-w-0">
                             <div className="font-medium text-slate-100 truncate">{pod.title}</div>
                             <div className="text-xs text-slate-400 font-mono tabular-nums">
-                              {pod.category} · {formatDuration(pod.durationSeconds)} · {pod.plays.toLocaleString()} plays
+                              {pod.category} · {pod.episodeCount} ep{pod.episodeCount === 1 ? '' : 's'} ·{' '}
+                              {pod.totalPlays.toLocaleString()} plays
                             </div>
                           </div>
                         </div>
@@ -1134,7 +1145,7 @@ export function UserProfileModal({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md rds-emerald-material text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
                         >
                           <Play className="w-3 h-3" />
-                          Play
+                          Episodes
                         </button>
                       </div>
                     ))}

@@ -49,6 +49,7 @@ import {
   type TrackVisibility,
 } from '../types/rds';
 import { ChannelShieldCover, SongCoverArt } from './HexShieldArt';
+import { MicRecorderWidget } from './MicRecorderWidget';
 
 export type DashboardMenu = 'overview' | 'songs' | 'talk' | 'ads' | 'settings';
 
@@ -155,6 +156,7 @@ export function ChannelDashboard({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [talkSourceMode, setTalkSourceMode] = useState<'file' | 'mic'>('file');
 
   // Public library import panel toggle
   const [showPublicImport, setShowPublicImport] = useState(false);
@@ -615,35 +617,90 @@ export function ChannelDashboard({
           )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <label className="sm:col-span-2 block">
-              <span className="text-xs font-medium text-slate-300 block mb-1.5">
-                {kind === 'song'
-                  ? 'Audio File (.mp3 / .m4a · over 1 minute)'
-                  : 'Audio File (.mp3 / .m4a, or .wav under 20s)'}
-              </span>
-              <div className="flex items-center justify-between gap-4 rounded-lg border border-dashed border-emerald-500/35 bg-[#080E0C] px-4 py-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span className="text-sm text-slate-300 truncate">
-                    {selectedFile
-                      ? selectedFile.name
-                      : kind === 'song'
-                      ? 'Choose an .mp3 or .m4a file (> 1 min)...'
-                      : 'Choose .mp3, .m4a, or .wav (< 20s)...'}
-                  </span>
-                </div>
-                <input
-                  type="file"
-                  accept={
-                    kind === 'song'
-                      ? '.mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a'
-                      : '.mp3,.m4a,.wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/x-wav'
-                  }
-                  onChange={(e) => void handleFileChange(e.target.files?.[0] || null, kind)}
-                  className="text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/20 file:text-emerald-200 hover:file:bg-emerald-500/30 cursor-pointer"
+            {kind === 'talk' && (
+              <div className="sm:col-span-2 flex items-center gap-1 p-1 rounded-lg bg-[#080E0C] border border-emerald-500/20 w-fit">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTalkSourceMode('file');
+                    setUploadError(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                    talkSourceMode === 'file'
+                      ? 'bg-emerald-500/20 text-emerald-200'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Upload Sound File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTalkSourceMode('mic');
+                    setUploadError(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
+                    talkSourceMode === 'mic'
+                      ? 'bg-emerald-500/20 text-emerald-200'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Mic className="w-3.5 h-3.5" />
+                  Record Mic
+                </button>
+              </div>
+            )}
+
+            {kind === 'talk' && talkSourceMode === 'mic' ? (
+              <div className="sm:col-span-2">
+                <MicRecorderWidget
+                  preferWavUnder20s
+                  fileNameBase="talk_recording"
+                  helperLabel="Record voice directly in your browser (under 20s saved as .wav, 20s+ saved as .mp3)."
+                  hasReadyFile={Boolean(selectedFile)}
+                  readyFileName={selectedFile?.name}
+                  onRecordedFile={(file) => {
+                    setUploadError(null);
+                    setUploadNotice(null);
+                    setSelectedFile(file);
+                    if (!trackTitle.trim()) {
+                      setTrackTitle(file.name.replace(/\.(mp3|m4a|wav)$/i, ''));
+                    }
+                  }}
                 />
               </div>
-            </label>
+            ) : (
+              <label className="sm:col-span-2 block">
+                <span className="text-xs font-medium text-slate-300 block mb-1.5">
+                  {kind === 'song'
+                    ? 'Audio File (.mp3 / .m4a · over 1 minute)'
+                    : 'Audio File (.mp3 / .m4a, or .wav under 20s)'}
+                </span>
+                <div className="flex items-center justify-between gap-4 rounded-lg border border-dashed border-emerald-500/35 bg-[#080E0C] px-4 py-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Upload className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span className="text-sm text-slate-300 truncate">
+                      {selectedFile
+                        ? selectedFile.name
+                        : kind === 'song'
+                        ? 'Choose an .mp3 or .m4a file (> 1 min)...'
+                        : 'Choose .mp3, .m4a, or .wav (< 20s)...'}
+                    </span>
+                  </div>
+                  <input
+                    type="file"
+                    accept={
+                      kind === 'song'
+                        ? '.mp3,.m4a,audio/mpeg,audio/mp4,audio/x-m4a'
+                        : '.mp3,.m4a,.wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/wav,audio/x-wav'
+                    }
+                    onChange={(e) => void handleFileChange(e.target.files?.[0] || null, kind)}
+                    className="text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-emerald-500/20 file:text-emerald-200 hover:file:bg-emerald-500/30 cursor-pointer"
+                  />
+                </div>
+              </label>
+            )}
 
             <label className={`space-y-1.5 block ${kind === 'talk' ? 'sm:col-span-2' : ''}`}>
               <span className="text-xs font-medium text-slate-300">
@@ -1199,7 +1256,7 @@ export function ChannelDashboard({
                 <div className="rds-emerald-surface rounded-xl p-4">
                   <div className="text-xs text-slate-400">Active Listeners</div>
                   <div className="font-mono tabular-nums text-2xl font-bold text-white mt-1">
-                    {Math.max(channel.activeListeners, listeners.length)}
+                    {listeners.length}
                   </div>
                 </div>
                 <div className="rds-emerald-surface rounded-xl p-4">

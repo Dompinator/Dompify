@@ -58,10 +58,12 @@ import {
   type AudioTrack,
   type ChannelListener,
   type CoverType,
+  type LiveChatMessage,
   type PatternBlock,
   type PlanTier,
   type PlaylistItem,
   type Podcast,
+  type PodcastEpisode,
   type RadioChannel,
   type SongSourceMode,
   type TrackKind,
@@ -615,15 +617,23 @@ export function subscribeChannelTracksAndPlaylist(
   };
 }
 
+export const ACTIVE_LISTENER_TTL_MS = 55_000;
+
 export function subscribeChannelListeners(
   channelId: string,
   ownerId: string,
   isDompinator: boolean,
-  onData: (listeners: ChannelListener[]) => void
+  onData: (listeners: ChannelListener[]) => void,
+  channelIsPublic = false
 ): Unsubscribe {
   const path = `channels/${channelId}/listeners`;
   const q = isDompinator
     ? collection(db, 'channels', channelId, 'listeners')
+    : channelIsPublic
+    ? query(
+        collection(db, 'channels', channelId, 'listeners'),
+        where('channelIsPublic', '==', true)
+      )
     : query(collection(db, 'channels', channelId, 'listeners'), where('ownerId', '==', ownerId));
   return onSnapshot(
     q,
@@ -641,10 +651,13 @@ export function subscribeChannelListeners(
             lastSeenAtMs: tsToMs(raw.lastSeenAt),
           };
         })
-        .filter((l) => now - l.lastSeenAtMs < 10 * 60 * 1000);
+        .filter((l) => now - l.lastSeenAtMs < ACTIVE_LISTENER_TTL_MS);
       onData(list);
     },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
+    (error) => {
+      console.warn(`Listener subscription warning on ${path}:`, error);
+      onData([]);
+    }
   );
 }
 
@@ -1352,22 +1365,31 @@ export async function recordChannelPlayWithCooldown(
   return { counted: true, cooldownRemainingMs: 0 };
 }
 
-export async function recordPodcastPlayWithCooldown(
-  podcast: Podcast
+export async function recordPodcastEpisodePlayWithCooldown(
+  podcast: Podcast,
+  episode: PodcastEpisode
 ): Promise<{ counted: boolean; isSelfOwned?: boolean; cooldownRemainingMs: number }> {
-  if (auth.currentUser && auth.currentUser.uid === podcast.ownerId) {
+  if (auth.currentUser && auth.currentUser.uid === episode.ownerId) {
     return { counted: false, isSelfOwned: true, cooldownRemainingMs: 0 };
   }
 
-  const remaining = getChannelCooldownRemainingMs(podcast.id);
-  if (!canCountChannelPlay(podcast.id)) {
+  const remaining = getChannelCooldownRemainingMs(episode.id);
+  if (!canCountChannelPlay(episode.id)) {
     return { counted: false, cooldownRemainingMs: remaining };
   }
 
-  markChannelPlayed(podcast.id);
+  markChannelPlayed(episode.id);
   if (!podcast.isStarterDemo && auth.currentUser) {
     try {
-      await updateDoc(doc(db, 'users', podcast.ownerId), {
+      await updateDoc(doc(db, 'podcasts', podcast.id, 'episodes', episode.id), {
+        playCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'podcasts', podcast.id), {
+        totalPlays: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'users', episode.ownerId), {
         totalPlays: increment(1),
         updatedAt: serverTimestamp(),
       });
@@ -1415,28 +1437,169 @@ export async function recordTrackStreamWithCooldown(
   return { counted: true, cooldownRemainingMs: 0 };
 }
 
-export async function joinChannelPresence(channel: RadioChannel, user: User | null): Promise<void> {
-  if (channel.isStarterDemo || !user) return;
+async function syncChannelListenerCountField(channel: RadioChannel): Promise<void> {
+  if (channel.isStarterDemo || !auth.currentUser) return;
+  try {
+    const q = channel.isPublic
+      ? query(
+          collection(db, 'channels', channel.id, 'listeners'),
+          where('channelIsPublic', '==', true)
+        )
+      : query(
+          collection(db, 'channels', channel.id, 'listeners'),
+          where('ownerId', '==', channel.ownerId)
+        );
+    const snap = await getDocs(q);
+    const now = Date.now();
+    const activeCount = snap.docs.filter(
+      (d) => now - tsToMs(d.data().lastSeenAt) < ACTIVE_LISTENER_TTL_MS
+    ).length;
+    await updateDoc(doc(db, 'channels', channel.id), {
+      activeListeners: activeCount,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal active listener count sync
+  }
+}
+
+export async function joinChannelPresence(
+  channel: RadioChannel,
+  user: User | null,
+  displayNameOverride?: string
+): Promise<void> {
+  if (!user) return;
   try {
     await setDoc(doc(db, 'channels', channel.id, 'listeners', user.uid), {
       listenerId: user.uid,
       channelId: channel.id,
       ownerId: channel.ownerId,
       channelIsPublic: channel.isPublic,
-      displayName: (user.displayName || 'Dompify Listener').slice(0, 80),
+      displayName: (displayNameOverride || user.displayName || 'Dompify Listener').slice(0, 80),
       lastSeenAt: serverTimestamp(),
     });
+    await syncChannelListenerCountField(channel);
   } catch {
     // Non-fatal presence update
   }
 }
 
-export async function leaveChannelPresence(channel: RadioChannel, user: User | null): Promise<void> {
-  if (channel.isStarterDemo || !user) return;
+export async function heartbeatChannelPresence(
+  channel: RadioChannel,
+  user: User | null,
+  displayNameOverride?: string
+): Promise<void> {
+  if (!user) return;
+  try {
+    await setDoc(doc(db, 'channels', channel.id, 'listeners', user.uid), {
+      listenerId: user.uid,
+      channelId: channel.id,
+      ownerId: channel.ownerId,
+      channelIsPublic: channel.isPublic,
+      displayName: (displayNameOverride || user.displayName || 'Dompify Listener').slice(0, 80),
+      lastSeenAt: serverTimestamp(),
+    });
+    await syncChannelListenerCountField(channel);
+  } catch {
+    // Non-fatal heartbeat update
+  }
+}
+
+export async function leaveChannelPresence(
+  channel: RadioChannel,
+  user: User | null
+): Promise<void> {
+  if (!user) return;
   try {
     await deleteDoc(doc(db, 'channels', channel.id, 'listeners', user.uid));
+    await syncChannelListenerCountField(channel);
   } catch {
     // Ignore cleanup errors
+  }
+}
+
+// ---------- Channel LIVE Chat Messages ----------
+
+export function subscribeChannelMessages(
+  channelId: string,
+  channelIsPublic: boolean,
+  ownerId: string,
+  isDompinator: boolean,
+  onData: (messages: LiveChatMessage[]) => void
+): Unsubscribe {
+  const path = `channels/${channelId}/messages`;
+  const q =
+    isDompinator || (auth.currentUser && auth.currentUser.uid === ownerId)
+      ? collection(db, 'channels', channelId, 'messages')
+      : channelIsPublic
+      ? query(
+          collection(db, 'channels', channelId, 'messages'),
+          where('channelIsPublic', '==', true)
+        )
+      : query(collection(db, 'channels', channelId, 'messages'), where('senderId', '==', auth.currentUser?.uid || 'none'));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: LiveChatMessage[] = snap.docs
+        .map((d) => {
+          const raw = d.data();
+          return {
+            id: d.id,
+            channelId: String(raw.channelId || channelId),
+            channelIsPublic: Boolean(raw.channelIsPublic),
+            senderId: String(raw.senderId || ''),
+            senderName: String(raw.senderName || 'Listener'),
+            senderPhotoURL: raw.senderPhotoURL ? String(raw.senderPhotoURL) : undefined,
+            text: String(raw.text || ''),
+            createdAtMs: tsToMs(raw.createdAt),
+          };
+        })
+        .sort((a, b) => a.createdAtMs - b.createdAtMs)
+        .slice(-80);
+      onData(list);
+    },
+    (error) => {
+      console.warn(`LIVE Chat subscription warning on ${path}:`, error);
+    }
+  );
+}
+
+export async function sendChannelChatMessage(
+  channel: RadioChannel,
+  user: User,
+  profile: UserProfile,
+  text: string
+): Promise<void> {
+  const cleanText = text.trim().slice(0, 280);
+  if (!cleanText) return;
+  const messageId = makeId('msg');
+  const path = `channels/${channel.id}/messages/${messageId}`;
+  try {
+    await setDoc(doc(db, 'channels', channel.id, 'messages', messageId), {
+      id: messageId,
+      channelId: channel.id,
+      channelIsPublic: channel.isPublic,
+      senderId: user.uid,
+      senderName: profile.username.slice(0, 80),
+      ...(profile.photoURL ? { senderPhotoURL: profile.photoURL.slice(0, 149000) } : {}),
+      text: cleanText,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteChannelChatMessage(
+  channelId: string,
+  messageId: string
+): Promise<void> {
+  const path = `channels/${channelId}/messages/${messageId}`;
+  try {
+    await deleteDoc(doc(db, 'channels', channelId, 'messages', messageId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -1457,7 +1620,7 @@ export async function updateTrackDuration(
 
 async function resolveChunkedAudio(
   id: string,
-  collectionName: 'tracks' | 'ads',
+  collectionPath: ['tracks' | 'ads', string] | ['podcasts', string, 'episodes', string],
   storageMode: string,
   chunkCount: number,
   mimeType: string,
@@ -1480,8 +1643,20 @@ async function resolveChunkedAudio(
       const end = Math.min(start + CONCURRENCY, chunkCount);
       const batchPromises: Promise<void>[] = [];
       for (let i = start; i < end; i++) {
+        const chunkRef =
+          collectionPath.length === 2
+            ? doc(db, collectionPath[0], collectionPath[1], 'chunks', `chunk_${i}`)
+            : doc(
+                db,
+                collectionPath[0],
+                collectionPath[1],
+                collectionPath[2],
+                collectionPath[3],
+                'chunks',
+                `chunk_${i}`
+              );
         batchPromises.push(
-          getDoc(doc(db, collectionName, id, 'chunks', `chunk_${i}`)).then((snap) => {
+          getDoc(chunkRef).then((snap) => {
             if (!snap.exists()) {
               throw new Error(`Missing audio chunk ${i} for "${title}".`);
             }
@@ -1509,7 +1684,7 @@ export async function resolveTrackAudioSource(
 ): Promise<{ kind: 'url'; url: string; revoke: boolean } | { kind: 'synth'; presetId: string }> {
   return resolveChunkedAudio(
     track.id,
-    'tracks',
+    ['tracks', track.id],
     track.storageMode,
     track.chunkCount,
     track.mimeType,
@@ -1523,12 +1698,316 @@ export async function resolveAdAudioSource(
 ): Promise<{ kind: 'url'; url: string; revoke: boolean } | { kind: 'synth'; presetId: string }> {
   return resolveChunkedAudio(
     ad.id,
-    'ads',
+    ['ads', ad.id],
     ad.storageMode,
     ad.chunkCount,
     ad.mimeType,
     ad.title
   );
+}
+
+export async function resolvePodcastEpisodeAudioSource(
+  podcastId: string,
+  episode: PodcastEpisode
+): Promise<{ kind: 'url'; url: string; revoke: boolean } | { kind: 'synth'; presetId: string }> {
+  return resolveChunkedAudio(
+    episode.id,
+    ['podcasts', podcastId, 'episodes', episode.id],
+    episode.storageMode,
+    episode.chunkCount,
+    episode.mimeType,
+    episode.title,
+    episode.synthPresetId
+  );
+}
+
+// ---------- Podcasts & Episodes (Audio File Upload or Mic Recording) ----------
+
+function mapPodcastDoc(id: string, d: Record<string, unknown>): Podcast {
+  return {
+    id,
+    ownerId: String(d.ownerId || ''),
+    ownerName: String(d.ownerName || 'Creator'),
+    ownerPhotoURL: d.ownerPhotoURL ? String(d.ownerPhotoURL) : undefined,
+    title: String(d.title || 'Untitled Podcast'),
+    description: String(d.description || ''),
+    category: String(d.category || 'Talk & Culture'),
+    coverImageURL: d.coverImageURL ? String(d.coverImageURL) : undefined,
+    episodeCount: Number(d.episodeCount || 0),
+    totalPlays: Number(d.totalPlays || 0),
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
+function mapPodcastEpisodeDoc(id: string, d: Record<string, unknown>): PodcastEpisode {
+  return {
+    id,
+    podcastId: String(d.podcastId || ''),
+    ownerId: String(d.ownerId || ''),
+    ownerName: String(d.ownerName || 'Creator'),
+    title: String(d.title || 'Untitled Episode'),
+    description: String(d.description || ''),
+    episodeNumber: Number(d.episodeNumber || 1),
+    fileName: String(d.fileName || 'episode.mp3'),
+    mimeType: String(d.mimeType || 'audio/mpeg'),
+    fileSizeBytes: Number(d.fileSizeBytes || 0),
+    durationSeconds: Number(d.durationSeconds || 30),
+    storageMode: (d.storageMode as PodcastEpisode['storageMode']) || 'firestore_chunks',
+    chunkCount: Number(d.chunkCount || 0),
+    synthPresetId: d.synthPresetId ? String(d.synthPresetId) : undefined,
+    playCount: Number(d.playCount || 0),
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
+export function subscribePodcasts(onData: (podcasts: Podcast[]) => void): Unsubscribe {
+  const path = 'podcasts';
+  return onSnapshot(
+    collection(db, 'podcasts'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapPodcastDoc(d.id, d.data()))
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onData(list);
+    },
+    (error) => {
+      console.warn(`Podcasts subscription warning (${path}):`, error);
+    }
+  );
+}
+
+export function subscribePodcastEpisodes(
+  podcastId: string,
+  onData: (episodes: PodcastEpisode[]) => void
+): Unsubscribe {
+  const path = `podcasts/${podcastId}/episodes`;
+  const q = query(
+    collection(db, 'podcasts', podcastId, 'episodes'),
+    where('podcastId', '==', podcastId)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapPodcastEpisodeDoc(d.id, d.data()))
+        .sort((a, b) => a.episodeNumber - b.episodeNumber || a.createdAtMs - b.createdAtMs);
+      onData(list);
+    },
+    (error) => {
+      console.warn(`Episodes subscription warning (${path}):`, error);
+    }
+  );
+}
+
+export async function createPodcastShow(
+  user: User,
+  profile: UserProfile,
+  input: {
+    title: string;
+    description: string;
+    category: string;
+    coverImageURL?: string;
+  }
+): Promise<Podcast> {
+  const podcastId = makeId('pod');
+  const path = `podcasts/${podcastId}`;
+  const cleanTitle = input.title.trim().slice(0, 80);
+  if (cleanTitle.length < 2) {
+    throw new Error('Podcast title must be at least 2 characters.');
+  }
+  const cleanDesc = input.description.trim().slice(0, 400);
+  const cleanCat = input.category.trim().slice(0, 40) || 'Talk & Culture';
+
+  try {
+    await setDoc(doc(db, 'podcasts', podcastId), {
+      id: podcastId,
+      ownerId: user.uid,
+      ownerName: profile.username.slice(0, 80),
+      ...(profile.photoURL ? { ownerPhotoURL: profile.photoURL.slice(0, 149000) } : {}),
+      title: cleanTitle,
+      description: cleanDesc,
+      category: cleanCat,
+      ...(input.coverImageURL ? { coverImageURL: input.coverImageURL.slice(0, 149000) } : {}),
+      episodeCount: 0,
+      totalPlays: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      id: podcastId,
+      ownerId: user.uid,
+      ownerName: profile.username,
+      ownerPhotoURL: profile.photoURL,
+      title: cleanTitle,
+      description: cleanDesc,
+      category: cleanCat,
+      coverImageURL: input.coverImageURL,
+      episodeCount: 0,
+      totalPlays: 0,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function createPodcastEpisode(
+  user: User,
+  profile: UserProfile,
+  podcast: Podcast,
+  file: File,
+  title: string,
+  description: string
+): Promise<PodcastEpisode> {
+  const { normalizedMimeType, durationSeconds } = await validateAudioUploadForRole(file, 'podcast');
+
+  if (file.size > MAX_FIRESTORE_AUDIO_BYTES) {
+    throw new Error(
+      'Audio file exceeds the cross-device cloud limit (~14 MB). Compress to .mp3 / .m4a or shorten recording.'
+    );
+  }
+  const chunks = await fileToBase64Chunks(file);
+  if (chunks.length > MAX_FIRESTORE_CHUNKS) {
+    throw new Error('Episode audio requires too many chunks for cloud storage.');
+  }
+
+  const episodeId = makeId('ep');
+  const path = `podcasts/${podcast.id}/episodes/${episodeId}`;
+  await saveAudioBlobLocally(episodeId, file);
+
+  const cleanTitle =
+    title.trim().slice(0, 100) ||
+    file.name.replace(/\.(mp3|m4a|wav)$/i, '').slice(0, 100) ||
+    `Episode ${podcast.episodeCount + 1}`;
+  const cleanDesc = description.trim().slice(0, 400);
+  const nextEpisodeNum = Math.max(1, podcast.episodeCount + 1);
+
+  try {
+    const podcastSnap = await getDoc(doc(db, 'podcasts', podcast.id));
+    const currentCount = podcastSnap.exists() ? Number(podcastSnap.data().episodeCount || 0) : 0;
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'podcasts', podcast.id, 'episodes', episodeId), {
+      id: episodeId,
+      podcastId: podcast.id,
+      ownerId: user.uid,
+      ownerName: profile.username.slice(0, 80),
+      title: cleanTitle,
+      description: cleanDesc,
+      episodeNumber: Math.max(1, currentCount + 1),
+      fileName: file.name.slice(0, 140),
+      mimeType: normalizedMimeType,
+      fileSizeBytes: file.size,
+      durationSeconds,
+      storageMode: 'firestore_chunks',
+      chunkCount: chunks.length,
+      playCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'podcasts', podcast.id), {
+      episodeCount: currentCount + 1,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    const CHUNK_BATCH = 6;
+    for (let start = 0; start < chunks.length; start += CHUNK_BATCH) {
+      const cBatch = writeBatch(db);
+      const end = Math.min(start + CHUNK_BATCH, chunks.length);
+      for (let i = start; i < end; i++) {
+        cBatch.set(doc(db, 'podcasts', podcast.id, 'episodes', episodeId, 'chunks', `chunk_${i}`), {
+          podcastId: podcast.id,
+          episodeId,
+          ownerId: user.uid,
+          isReadablePublic: true,
+          index: i,
+          dataBase64: chunks[i],
+        });
+      }
+      await cBatch.commit();
+    }
+
+    return {
+      id: episodeId,
+      podcastId: podcast.id,
+      ownerId: user.uid,
+      ownerName: profile.username,
+      title: cleanTitle,
+      description: cleanDesc,
+      episodeNumber: nextEpisodeNum,
+      fileName: file.name,
+      mimeType: normalizedMimeType,
+      fileSizeBytes: file.size,
+      durationSeconds,
+      storageMode: 'firestore_chunks',
+      chunkCount: chunks.length,
+      playCount: 0,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deletePodcastEpisode(
+  podcast: Podcast,
+  episode: PodcastEpisode
+): Promise<void> {
+  const path = `podcasts/${podcast.id}/episodes/${episode.id}`;
+  try {
+    const chunksSnap = await getDocs(
+      collection(db, 'podcasts', podcast.id, 'episodes', episode.id, 'chunks')
+    );
+    if (!chunksSnap.empty) {
+      await commitDeletesChunked(chunksSnap.docs.map((c) => c.ref));
+    }
+
+    const podRef = doc(db, 'podcasts', podcast.id);
+    const podSnap = await getDoc(podRef);
+    const currentCount = podSnap.exists() ? Number(podSnap.data().episodeCount || 0) : 0;
+
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'podcasts', podcast.id, 'episodes', episode.id));
+    if (podSnap.exists()) {
+      batch.update(podRef, {
+        episodeCount: Math.max(0, currentCount - 1),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    await deleteLocalAudioBlob(episode.id);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deletePodcastShow(podcast: Podcast): Promise<void> {
+  const path = `podcasts/${podcast.id}`;
+  try {
+    const epsSnap = await getDocs(
+      query(collection(db, 'podcasts', podcast.id, 'episodes'), where('podcastId', '==', podcast.id))
+    );
+    const delRefs: DocumentReference[] = [];
+    for (const epDoc of epsSnap.docs) {
+      const cSnap = await getDocs(
+        collection(db, 'podcasts', podcast.id, 'episodes', epDoc.id, 'chunks')
+      );
+      cSnap.docs.forEach((c) => delRefs.push(c.ref));
+      delRefs.push(epDoc.ref);
+      await deleteLocalAudioBlob(epDoc.id);
+    }
+    if (delRefs.length > 0) {
+      await commitDeletesChunked(delRefs);
+    }
+    await deleteDoc(doc(db, 'podcasts', podcast.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 export async function compressSquareImageToDataUrl(file: File, size = 192): Promise<string> {
@@ -2283,11 +2762,15 @@ export async function resetAllPlaysAndStreams(
     const tracksSnap = await getDocs(collection(db, 'tracks'));
     currentPath = 'ads';
     const adsSnap = await getDocs(collection(db, 'ads'));
+    currentPath = 'podcasts';
+    const podcastsSnap = await getDocs(collection(db, 'podcasts'));
 
     const userUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
     const channelUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
     const trackUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
     const adUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
+    const podcastUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
+    const episodeUpdates: Array<{ ref: DocumentReference; data: Record<string, unknown> }> = [];
 
     for (const uDoc of usersSnap.docs) {
       const d = uDoc.data();
@@ -2335,6 +2818,25 @@ export async function resetAllPlaysAndStreams(
       }
     }
 
+    for (const pDoc of podcastsSnap.docs) {
+      const d = pDoc.data();
+      if (Number(d.totalPlays || 0) !== 0) {
+        podcastUpdates.push({
+          ref: pDoc.ref,
+          data: { totalPlays: 0, updatedAt: serverTimestamp() },
+        });
+      }
+      const epsSnap = await getDocs(collection(db, 'podcasts', pDoc.id, 'episodes'));
+      for (const eDoc of epsSnap.docs) {
+        if (Number(eDoc.data().playCount || 0) !== 0) {
+          episodeUpdates.push({
+            ref: eDoc.ref,
+            data: { playCount: 0, updatedAt: serverTimestamp() },
+          });
+        }
+      }
+    }
+
     currentOp = OperationType.UPDATE;
     if (userUpdates.length > 0) {
       currentPath = 'users';
@@ -2351,6 +2853,14 @@ export async function resetAllPlaysAndStreams(
     if (adUpdates.length > 0) {
       currentPath = 'ads';
       await commitStatsResetsSafe(adUpdates, 'ads');
+    }
+    if (podcastUpdates.length > 0) {
+      currentPath = 'podcasts';
+      await commitStatsResetsSafe(podcastUpdates, 'podcasts');
+    }
+    if (episodeUpdates.length > 0) {
+      currentPath = 'podcasts/episodes';
+      await commitStatsResetsSafe(episodeUpdates, 'podcasts/episodes');
     }
 
     currentOp = OperationType.WRITE;

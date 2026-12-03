@@ -6,13 +6,14 @@ import {
   Music,
   Plus,
   Radio,
+  Trophy,
   User as UserIcon,
   X,
 } from 'lucide-react';
 import type { UserProfile } from '../types/rds';
 import { DompifyLogo } from './HexShieldArt';
 
-export type AppSection = 'discover' | 'song_browser' | 'my_channels' | 'ad_menu';
+export type AppSection = 'discover' | 'leaderboard' | 'song_browser' | 'my_channels' | 'ad_menu';
 
 interface SidebarLayoutProps {
   activeSection: AppSection;
@@ -73,6 +74,7 @@ export function SidebarLayout({
 
   const navItems: { id: AppSection; label: string; icon: React.ReactNode }[] = [
     { id: 'discover', label: 'Discover', icon: <Compass className="w-4 h-4" /> },
+    { id: 'leaderboard', label: 'Leaderboard', icon: <Trophy className="w-4 h-4" /> },
     { id: 'song_browser', label: 'Song Browser', icon: <Music className="w-4 h-4" /> },
     { id: 'my_channels', label: 'My Channels', icon: <Radio className="w-4 h-4" /> },
     { id: 'ad_menu', label: 'Ad Menu', icon: <Megaphone className="w-4 h-4" /> },

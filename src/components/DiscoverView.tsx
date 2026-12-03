@@ -1,10 +1,33 @@
 import React, { useMemo, useState } from 'react';
-import { Ban, Crown, Headphones, Heart, Mic, Play, Radio, Search, Trash2, Users } from 'lucide-react';
+import {
+  AlertCircle,
+  Ban,
+  Crown,
+  Headphones,
+  Heart,
+  Image as ImageIcon,
+  Mic,
+  Play,
+  Plus,
+  Radio,
+  Search,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import { RDS_IMAGES } from '../lib/assets';
 import { formatDuration } from '../lib/cooldowns';
 import { computeUniversalSyncState } from '../lib/universalSync';
-import { isUserCurrentlyBanned } from '../services/rdsService';
-import { GENRE_FILTER_OPTIONS, type AudioAd, type AudioTrack, type PlaylistItem, type Podcast, type RadioChannel, type UserProfile } from '../types/rds';
+import { compressSquareImageToDataUrl, isUserCurrentlyBanned } from '../services/rdsService';
+import {
+  GENRE_FILTER_OPTIONS,
+  PODCAST_CATEGORIES,
+  type AudioAd,
+  type AudioTrack,
+  type PlaylistItem,
+  type Podcast,
+  type RadioChannel,
+  type UserProfile,
+} from '../types/rds';
 import { ChannelShieldCover } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
@@ -18,8 +41,10 @@ interface DiscoverViewProps {
   trendingTop30Songs: AudioTrack[];
   channelPlaylists: Record<string, PlaylistItem[]>;
   tracksById: Record<string, AudioTrack>;
+  trueListenersByChannelId: Record<string, number>;
   activeChannelId: string | null;
   favoriteChannelIds: Set<string>;
+  isSignedIn: boolean;
   viewerIsDompinator?: boolean;
   nowMs: number;
   onTuneIn: (channel: RadioChannel) => void;
@@ -27,9 +52,16 @@ interface DiscoverViewProps {
   onOpenChannelMenu: (channel: RadioChannel) => void;
   onRequestDeleteChannel?: (channel: RadioChannel) => void;
   onOpenUserProfile: (user: UserProfile) => void;
-  onPlayPodcast: (podcast: Podcast) => void;
+  onOpenPodcast: (podcast: Podcast) => void;
+  onCreatePodcast: (input: {
+    title: string;
+    category: string;
+    description: string;
+    coverImageURL?: string;
+  }) => Promise<Podcast>;
   onCreateChannelClick: () => void;
   onOpenSongBrowser: () => void;
+  onOpenAuth: () => void;
 }
 
 export function DiscoverView({
@@ -40,8 +72,10 @@ export function DiscoverView({
   trendingTop30Songs,
   channelPlaylists,
   tracksById,
+  trueListenersByChannelId,
   activeChannelId,
   favoriteChannelIds,
+  isSignedIn,
   viewerIsDompinator = false,
   nowMs,
   onTuneIn,
@@ -49,13 +83,24 @@ export function DiscoverView({
   onOpenChannelMenu,
   onRequestDeleteChannel,
   onOpenUserProfile,
-  onPlayPodcast,
+  onOpenPodcast,
+  onCreatePodcast,
   onCreateChannelClick,
   onOpenSongBrowser,
+  onOpenAuth,
 }: DiscoverViewProps) {
   const [category, setCategory] = useState<DiscoverCategory>('radio');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGenre, setSelectedGenre] = useState('All');
+
+  // Create Podcast inline state
+  const [showCreatePodcast, setShowCreatePodcast] = useState(false);
+  const [podTitle, setPodTitle] = useState('');
+  const [podCategory, setPodCategory] = useState<string>(PODCAST_CATEGORIES[0]);
+  const [podDescription, setPodDescription] = useState('');
+  const [podCoverURL, setPodCoverURL] = useState<string | undefined>(undefined);
+  const [podBusy, setPodBusy] = useState(false);
+  const [podError, setPodError] = useState<string | null>(null);
 
   const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -96,11 +141,45 @@ export function DiscoverView({
       return (
         p.title.toLowerCase().includes(q) ||
         p.description.toLowerCase().includes(q) ||
-        p.ownerUsername.toLowerCase().includes(q) ||
+        p.ownerName.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q)
       );
     });
   }, [podcasts, searchQuery]);
+
+  const handlePodCoverPick = async (file: File | null) => {
+    if (!file) return;
+    setPodError(null);
+    try {
+      const dataUrl = await compressSquareImageToDataUrl(file, 192);
+      setPodCoverURL(dataUrl);
+    } catch (err) {
+      setPodError(err instanceof Error ? err.message : 'Unable to process cover picture.');
+    }
+  };
+
+  const handleCreatePodcastSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPodError(null);
+    setPodBusy(true);
+    try {
+      const created = await onCreatePodcast({
+        title: podTitle,
+        category: podCategory,
+        description: podDescription,
+        coverImageURL: podCoverURL,
+      });
+      setPodTitle('');
+      setPodDescription('');
+      setPodCoverURL(undefined);
+      setShowCreatePodcast(false);
+      onOpenPodcast(created);
+    } catch (err) {
+      setPodError(err instanceof Error ? err.message : 'Unable to create podcast.');
+    } finally {
+      setPodBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-9 pb-28">
@@ -341,9 +420,9 @@ export function DiscoverView({
 
                   <div className="pt-3 border-t border-emerald-500/15 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 text-xs text-slate-400 font-mono tabular-nums min-w-0">
-                      <span className="inline-flex items-center gap-1">
+                      <span className="inline-flex items-center gap-1" title="Live active listeners">
                         <Headphones className="w-3.5 h-3.5 text-emerald-400" />
-                        {ch.activeListeners}
+                        {trueListenersByChannelId[ch.id] ?? ch.activeListeners}
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="truncate">{ch.totalPlays.toLocaleString()} plays</span>
@@ -453,54 +532,182 @@ export function DiscoverView({
 
         {/* TAB 3: PODCASTS */}
         {category === 'podcasts' && (
-          <div className="space-y-4">
-            <div className="text-xs text-slate-400">
-              Full Podcast creator tools are coming soon. Listen to featured Dompify podcasts below and click Play to open episode details and creator profiles.
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm text-slate-400">
+                Click any podcast to open its full episode list, upload audio files, or record episodes directly with your mic.
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isSignedIn) {
+                    onOpenAuth();
+                  } else {
+                    setShowCreatePodcast((v) => !v);
+                    setPodError(null);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {showCreatePodcast ? 'Cancel' : 'Create Podcast'}
+              </button>
             </div>
+
+            {isSignedIn && showCreatePodcast && (
+              <form
+                onSubmit={(e) => void handleCreatePodcastSubmit(e)}
+                className="rds-emerald-surface rounded-xl p-5 space-y-4"
+              >
+                <h3 className="font-display text-base font-semibold text-white">
+                  Create a New Dompify Podcast
+                </h3>
+
+                {podError && (
+                  <div className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+                    <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                    <span>{podError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1 block">
+                    <span className="text-xs font-medium text-slate-300">Podcast Title</span>
+                    <input
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={podTitle}
+                      onChange={(e) => setPodTitle(e.target.value)}
+                      placeholder="e.g. Late Night Broadcast Club"
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
+                    />
+                  </label>
+
+                  <label className="space-y-1 block">
+                    <span className="text-xs font-medium text-slate-300">Category</span>
+                    <select
+                      value={podCategory}
+                      onChange={(e) => setPodCategory(e.target.value)}
+                      className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-sm text-white focus:outline-none focus:border-emerald-400"
+                    >
+                      {PODCAST_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="space-y-1 block">
+                  <span className="text-xs font-medium text-slate-300">Description</span>
+                  <textarea
+                    rows={2}
+                    maxLength={400}
+                    value={podDescription}
+                    onChange={(e) => setPodDescription(e.target.value)}
+                    placeholder="Describe what your podcast covers..."
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#09100E] border border-emerald-500/25 text-xs text-white focus:outline-none focus:border-emerald-400"
+                  />
+                </label>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/25 bg-[#09100E] text-xs text-emerald-200 hover:border-emerald-400 cursor-pointer">
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      <span>{podCoverURL ? 'Cover Added' : 'Add Podcast Cover (Optional)'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={(e) => void handlePodCoverPick(e.target.files?.[0] || null)}
+                        className="hidden"
+                      />
+                    </label>
+                    {podCoverURL && (
+                      <button
+                        type="button"
+                        onClick={() => setPodCoverURL(undefined)}
+                        className="text-xs text-slate-400 hover:text-red-300 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={podBusy || podTitle.trim().length < 2}
+                    className="px-5 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                  >
+                    {podBusy ? 'Creating...' : 'Save & Open Podcast'}
+                  </button>
+                </div>
+              </form>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               {filteredPodcasts.map((pod) => (
                 <article
                   key={pod.id}
-                  className="rds-emerald-surface rounded-xl p-5 flex flex-col justify-between gap-4"
+                  onClick={() => onOpenPodcast(pod)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onOpenPodcast(pod);
+                    }
+                  }}
+                  className="rds-emerald-surface rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-emerald-400/45 transition cursor-pointer text-left"
                 >
                   <div className="space-y-3">
                     <div className="flex items-start gap-4">
-                      <div className="w-14 h-14 rounded-xl rds-emerald-material text-slate-950 flex items-center justify-center shrink-0">
-                        <Mic className="w-6 h-6" />
-                      </div>
+                      {pod.coverImageURL ? (
+                        <img
+                          src={pod.coverImageURL}
+                          alt={pod.title}
+                          className="w-14 h-14 rounded-xl object-cover border border-emerald-500/30 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-14 h-14 rounded-xl rds-emerald-material text-slate-950 flex items-center justify-center shrink-0">
+                          <Mic className="w-6 h-6" />
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         <div className="text-xs text-emerald-300 font-medium">
-                          {pod.category} · {formatDuration(pod.durationSeconds)}
+                          {pod.category} ·{' '}
+                          <span className="font-mono tabular-nums">
+                            {pod.episodeCount} episode{pod.episodeCount === 1 ? '' : 's'}
+                          </span>
                         </div>
                         <h3 className="font-display text-lg font-semibold text-white mt-0.5 truncate">
                           {pod.title}
                         </h3>
                         <p className="text-xs text-slate-300 mt-1.5 line-clamp-2 leading-relaxed">
-                          {pod.description}
+                          {pod.description || 'Open podcast to explore and listen to episodes.'}
                         </p>
                       </div>
                     </div>
                   </div>
 
                   <div className="pt-3 border-t border-emerald-500/15 flex items-center justify-between gap-3">
-                    <div className="text-xs text-slate-400 font-mono tabular-nums">
-                      By {pod.ownerUsername} · {pod.plays.toLocaleString()} plays
+                    <div className="text-xs text-slate-400 font-mono tabular-nums truncate">
+                      By {pod.ownerName} · {pod.totalPlays.toLocaleString()} plays
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => onPlayPodcast(pod)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 hover:brightness-110 transition cursor-pointer"
-                    >
+                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0">
                       <Play className="w-3.5 h-3.5" />
-                      Play
-                    </button>
+                      Episodes ({pod.episodeCount})
+                    </span>
                   </div>
                 </article>
               ))}
               {filteredPodcasts.length === 0 && (
                 <div className="col-span-full rds-emerald-surface rounded-xl p-10 text-center text-sm text-slate-400">
-                  No podcasts match your search.
+                  {podcasts.length === 0
+                    ? 'No podcasts created yet. Click "Create Podcast" above to launch the first Dompify show.'
+                    : 'No podcasts match your search.'}
                 </div>
               )}
             </div>

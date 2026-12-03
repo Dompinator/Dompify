@@ -76,8 +76,9 @@ export function pruneRecentStreamsMap(
   return next;
 }
 
-export function getTrendingTop30Songs(
+export function getTrendingTopNSongs(
   publicSongs: AudioTrack[],
+  limit = 30,
   nowMs = Date.now()
 ): AudioTrack[] {
   return publicSongs
@@ -94,9 +95,25 @@ export function getTrendingTop30Songs(
       }
       return a.track.id.localeCompare(b.track.id);
     })
-    .slice(0, 30)
+    .slice(0, limit)
     .map((entry) => entry.track);
 }
+
+export function getTrendingTop30Songs(
+  publicSongs: AudioTrack[],
+  nowMs = Date.now()
+): AudioTrack[] {
+  return getTrendingTopNSongs(publicSongs, 30, nowMs);
+}
+
+export const PODCAST_CATEGORIES = [
+  'Talk & Culture',
+  'Music & Production',
+  'Tech & Audio',
+  'Comedy',
+  'News & Commentary',
+  'Stories',
+] as const;
 
 export interface UserProfile {
   uid: string;
@@ -174,15 +191,47 @@ export interface AudioAd {
 export interface Podcast {
   id: string;
   ownerId: string;
-  ownerUsername: string;
+  ownerName: string;
   ownerPhotoURL?: string;
   title: string;
   description: string;
   category: string;
-  durationSeconds: number;
-  plays: number;
-  synthPresetId?: string;
+  coverImageURL?: string;
+  episodeCount: number;
+  totalPlays: number;
   isStarterDemo?: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface PodcastEpisode {
+  id: string;
+  podcastId: string;
+  ownerId: string;
+  ownerName: string;
+  title: string;
+  description: string;
+  episodeNumber: number;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  durationSeconds: number;
+  storageMode: StorageMode;
+  chunkCount: number;
+  synthPresetId?: string;
+  playCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface LiveChatMessage {
+  id: string;
+  channelId: string;
+  channelIsPublic: boolean;
+  senderId: string;
+  senderName: string;
+  senderPhotoURL?: string;
+  text: string;
   createdAtMs: number;
 }
 

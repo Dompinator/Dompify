@@ -31,13 +31,27 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    // Dompinator account (by verified admin email OR reserved Dompinator username doc)
+    // Dompinator account (by verified admin email, reserved Dompinator username doc, or verified user profile username)
     function isDompinator() {
       return isSignedIn() && (
-        (isVerified() && request.auth.token.email.lower() == 'codompic@gmail.com') ||
+        (isVerified() && 'email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'codompic@gmail.com') ||
         (exists(/databases/$(database)/documents/usernames/dompinator) &&
-         get(/databases/$(database)/documents/usernames/dompinator).data.uid == request.auth.uid)
+         get(/databases/$(database)/documents/usernames/dompinator).data.uid == request.auth.uid) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('username', '').lower() == 'dompinator')
       );
+    }
+
+    function isKnownPublicChannel(channelId) {
+      return channelId in ['ch_emerald_nights', 'ch_vault_talk', 'ch_cobalt_beats', 'ch_lofi_garden']
+        || (exists(/databases/$(database)/documents/channels/$(channelId))
+            && get(/databases/$(database)/documents/channels/$(channelId)).data.isPublic == true);
+    }
+
+    function isChannelOwner(channelId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/channels/$(channelId))
+        && get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid;
     }
 
     function isNotBanned() {
@@ -369,6 +383,136 @@ service cloud.firestore {
         && data.dataBase64.size() <= 800000;
     }
 
+    function isValidChatMessage(data, channelId, messageId) {
+      return data.keys().hasAll([
+          'id', 'channelId', 'channelIsPublic', 'senderId', 'senderName', 'text', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'channelId', 'channelIsPublic', 'senderId', 'senderName', 'senderPhotoURL', 'text', 'createdAt'
+        ])
+        && data.id is string
+        && data.id == messageId
+        && data.channelId is string
+        && data.channelId == channelId
+        && data.channelIsPublic is bool
+        && isValidId(data.senderId)
+        && data.senderName is string
+        && data.senderName.size() >= 1
+        && data.senderName.size() <= 80
+        && (!('senderPhotoURL' in data) || (data.senderPhotoURL is string && data.senderPhotoURL.size() <= 150000))
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 280
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPodcast(data, podcastId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'title', 'description', 'category',
+          'episodeCount', 'totalPlays', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'ownerPhotoURL', 'title', 'description',
+          'category', 'coverImageURL', 'episodeCount', 'totalPlays', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == podcastId
+        && isValidId(data.ownerId)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && (!('ownerPhotoURL' in data) || (data.ownerPhotoURL is string && data.ownerPhotoURL.size() <= 150000))
+        && data.title is string
+        && data.title.size() >= 2
+        && data.title.size() <= 80
+        && data.description is string
+        && data.description.size() <= 400
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 40
+        && (!('coverImageURL' in data) || (data.coverImageURL is string && data.coverImageURL.size() <= 150000))
+        && data.episodeCount is int
+        && data.episodeCount >= 0
+        && data.totalPlays is int
+        && data.totalPlays >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPodcastEpisode(data, podcastId, episodeId) {
+      return data.keys().hasAll([
+          'id', 'podcastId', 'ownerId', 'ownerName', 'title', 'description',
+          'episodeNumber', 'fileName', 'mimeType', 'fileSizeBytes', 'durationSeconds',
+          'storageMode', 'chunkCount', 'playCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'podcastId', 'ownerId', 'ownerName', 'title', 'description',
+          'episodeNumber', 'fileName', 'mimeType', 'fileSizeBytes', 'durationSeconds',
+          'storageMode', 'chunkCount', 'synthPresetId', 'playCount', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == episodeId
+        && data.podcastId is string
+        && data.podcastId == podcastId
+        && isValidId(data.ownerId)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 100
+        && data.description is string
+        && data.description.size() <= 400
+        && data.episodeNumber is int
+        && data.episodeNumber >= 1
+        && data.fileName is string
+        && data.fileName.size() >= 5
+        && data.fileName.size() <= 140
+        && data.fileName.lower().matches('^.*\\.(mp3|m4a|wav)$')
+        && data.mimeType is string
+        && (
+          (data.fileName.lower().matches('^.*\\.wav$')
+            && data.mimeType in ['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/vnd.wave']
+            && data.durationSeconds is number
+            && data.durationSeconds > 0
+            && data.durationSeconds < 20)
+          || (!data.fileName.lower().matches('^.*\\.wav$')
+            && data.mimeType in ['audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/x-m4a', 'audio/aac']
+            && data.durationSeconds is number
+            && data.durationSeconds > 0
+            && data.durationSeconds <= 7200)
+        )
+        && data.fileSizeBytes is int
+        && data.fileSizeBytes >= 0
+        && data.fileSizeBytes <= 68157440
+        && data.storageMode is string
+        && data.storageMode in ['firestore_chunks', 'local_indexeddb', 'synth_preset']
+        && data.chunkCount is int
+        && data.chunkCount >= 0
+        && data.chunkCount <= 150
+        && (!('synthPresetId' in data) || (data.synthPresetId is string && data.synthPresetId.size() <= 40))
+        && data.playCount is int
+        && data.playCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPodcastChunk(data, episodeId) {
+      return data.keys().hasAll(['podcastId', 'episodeId', 'ownerId', 'isReadablePublic', 'index', 'dataBase64'])
+        && data.keys().hasOnly(['podcastId', 'episodeId', 'ownerId', 'isReadablePublic', 'index', 'dataBase64'])
+        && isValidId(data.podcastId)
+        && data.episodeId is string
+        && data.episodeId == episodeId
+        && isValidId(data.ownerId)
+        && data.isReadablePublic is bool
+        && data.index is int
+        && data.index >= 0
+        && data.index < 150
+        && data.dataBase64 is string
+        && data.dataBase64.size() >= 1
+        && data.dataBase64.size() <= 800000;
+    }
+
     // Connection check doc
     match /test/connection {
       allow get: if true;
@@ -392,7 +536,7 @@ service cloud.firestore {
       allow get: if isValidId(usernameLower);
       allow create: if isSignedIn()
         && isValidId(usernameLower)
-        && (usernameLower != 'dompinator' || (isVerified() && request.auth.token.email == 'codompic@gmail.com'))
+        && (usernameLower != 'dompinator' || (isVerified() && 'email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'codompic@gmail.com'))
         && incoming().keys().hasAll(['uid', 'username'])
         && incoming().keys().hasOnly(['uid', 'username'])
         && incoming().uid == request.auth.uid
@@ -402,7 +546,7 @@ service cloud.firestore {
         && incoming().username.lower() == usernameLower;
       allow update: if isSignedIn()
         && isValidId(usernameLower)
-        && (usernameLower != 'dompinator' || (isVerified() && request.auth.token.email == 'codompic@gmail.com'))
+        && (usernameLower != 'dompinator' || (isVerified() && 'email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'codompic@gmail.com'))
         && existing().uid == request.auth.uid
         && incoming().keys().hasAll(['uid', 'username'])
         && incoming().keys().hasOnly(['uid', 'username'])
@@ -455,13 +599,13 @@ service cloud.firestore {
     // Public Creator Profiles (zero PII stored; Discover -> Users + Moderation)
     match /users/{userId} {
       allow get: if isValidId(userId);
-      allow list: if resource.data.uid is string;
+      allow list: if resource.data is map || isDompinator();
       allow create: if isSignedIn()
         && isValidId(userId)
         && isOwner(userId)
         && !exists(/databases/$(database)/documents/removedAccounts/$(userId))
         && isValidUser(incoming(), userId)
-        && (incoming().username.lower() != 'dompinator' || (isVerified() && request.auth.token.email.lower() == 'codompic@gmail.com'))
+        && (incoming().username.lower() != 'dompinator' || (isVerified() && 'email' in request.auth.token && request.auth.token.email is string && request.auth.token.email.lower() == 'codompic@gmail.com'))
         && incoming().uid == request.auth.uid
         && incoming().channelCount == 0
         && incoming().totalPlays == 0
@@ -662,10 +806,11 @@ service cloud.firestore {
           && (isOwner(existing().ownerId) || isDompinator());
       }
 
-      // Channel Active Listeners
+      // Channel Active Listeners (True Live Presence + Heartbeats)
       match /listeners/{listenerId} {
         allow get: if isValidId(channelId) && isValidId(listenerId) && (
-          get(/databases/$(database)/documents/channels/$(channelId)).data.isPublic == true
+          isKnownPublicChannel(channelId)
+          || isChannelOwner(channelId)
           || isOwner(listenerId)
           || isDompinator()
         );
@@ -678,7 +823,7 @@ service cloud.firestore {
           && isOwner(listenerId)
           && isValidListener(incoming(), channelId, listenerId)
           && incoming().lastSeenAt == request.time
-          && exists(/databases/$(database)/documents/channels/$(channelId));
+          && (isKnownPublicChannel(channelId) || isChannelOwner(channelId) || isDompinator());
         allow update: if isSignedIn()
           && isValidId(channelId)
           && isValidId(listenerId)
@@ -689,7 +834,131 @@ service cloud.firestore {
         allow delete: if isSignedIn()
           && isValidId(channelId)
           && isValidId(listenerId)
-          && (isOwner(listenerId) || isDompinator() || get(/databases/$(database)/documents/channels/$(channelId)).data.ownerId == request.auth.uid);
+          && (isOwner(listenerId) || isDompinator() || isChannelOwner(channelId));
+      }
+
+      // Channel LIVE Chat Messages
+      match /messages/{messageId} {
+        allow get: if isValidId(channelId) && isValidId(messageId) && (
+          isKnownPublicChannel(channelId)
+          || isChannelOwner(channelId)
+          || isDompinator()
+        );
+        allow list: if resource.data.channelIsPublic == true
+          || isChannelOwner(channelId)
+          || isDompinator();
+        allow create: if isSignedIn()
+          && isNotBanned()
+          && isValidId(channelId)
+          && isValidId(messageId)
+          && isValidChatMessage(incoming(), channelId, messageId)
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time
+          && (isKnownPublicChannel(channelId) || isChannelOwner(channelId) || isDompinator());
+        allow delete: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(messageId)
+          && (isOwner(existing().senderId) || isChannelOwner(channelId) || isDompinator());
+      }
+    }
+
+    // Podcasts & Episodes (Sound File Upload or Browser Mic Recording)
+    match /podcasts/{podcastId} {
+      allow get: if isValidId(podcastId);
+      allow list: if resource.data is map || isDompinator();
+      allow create: if isSignedIn()
+        && isNotBanned()
+        && isValidId(podcastId)
+        && isValidPodcast(incoming(), podcastId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().episodeCount == 0
+        && incoming().totalPlays == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(podcastId)
+        && isValidPodcast(incoming(), podcastId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'coverImageURL', 'updatedAt'])
+            && (isDompinator() || (isOwner(existing().ownerId) && isNotBanned())))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['episodeCount', 'updatedAt'])
+            && (isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
+            && (
+              incoming().episodeCount == existing().episodeCount + 1
+              || (incoming().episodeCount == existing().episodeCount - 1 && incoming().episodeCount >= 0)
+            ))
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
+            && incoming().totalPlays == 0
+            && isDompinator())
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['totalPlays', 'updatedAt'])
+            && !isOwner(existing().ownerId)
+            && incoming().totalPlays == existing().totalPlays + 1)
+        );
+      allow delete: if isSignedIn()
+        && isValidId(podcastId)
+        && (isOwner(existing().ownerId) || isDompinator());
+
+      match /episodes/{episodeId} {
+        allow get: if isValidId(podcastId) && isValidId(episodeId);
+        allow list: if resource.data.podcastId == podcastId || isDompinator();
+        allow create: if isSignedIn()
+          && isNotBanned()
+          && isValidId(podcastId)
+          && isValidId(episodeId)
+          && isValidPodcastEpisode(incoming(), podcastId, episodeId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().playCount == 0
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/podcasts/$(podcastId))
+          && get(/databases/$(database)/documents/podcasts/$(podcastId)).data.ownerId == request.auth.uid
+          && getAfter(/databases/$(database)/documents/podcasts/$(podcastId)).data.episodeCount
+            == get(/databases/$(database)/documents/podcasts/$(podcastId)).data.episodeCount + 1;
+        allow update: if isSignedIn()
+          && isValidId(podcastId)
+          && isValidId(episodeId)
+          && isValidPodcastEpisode(incoming(), podcastId, episodeId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().podcastId == existing().podcastId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'updatedAt'])
+              && (isDompinator() || (isOwner(existing().ownerId) && isNotBanned())))
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
+              && incoming().playCount == 0
+              && isDompinator())
+            || (incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'updatedAt'])
+              && !isOwner(existing().ownerId)
+              && incoming().playCount == existing().playCount + 1)
+          );
+        allow delete: if isSignedIn()
+          && isValidId(podcastId)
+          && isValidId(episodeId)
+          && (isOwner(existing().ownerId) || isDompinator());
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(podcastId) && isValidId(episodeId) && isValidId(chunkId);
+          allow list: if resource.data.isReadablePublic == true
+            || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+            || isDompinator();
+          allow create: if isSignedIn()
+            && isValidId(podcastId)
+            && isValidId(episodeId)
+            && isValidId(chunkId)
+            && isValidPodcastChunk(incoming(), episodeId)
+            && incoming().ownerId == request.auth.uid
+            && exists(/databases/$(database)/documents/podcasts/$(podcastId)/episodes/$(episodeId))
+            && get(/databases/$(database)/documents/podcasts/$(podcastId)/episodes/$(episodeId)).data.ownerId == request.auth.uid;
+          allow delete: if isSignedIn()
+            && isValidId(podcastId)
+            && isValidId(episodeId)
+            && isValidId(chunkId)
+            && (isOwner(existing().ownerId) || isDompinator());
+        }
       }
     }
 

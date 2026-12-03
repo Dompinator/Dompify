@@ -471,7 +471,11 @@ export function LivePlayerDock({
                   <span className="truncate">{activeTrack?.artistOrHost}</span>
                   <span aria-hidden="true">·</span>
                   <span className="hidden sm:inline">
-                    {activeTrack?.channelId === 'ads' ? 'Dompify AD Preview' : 'Public Catalog Stream'}
+                    {activeTrack?.channelId === 'ads'
+                      ? 'Dompify AD Preview'
+                      : activeTrack?.channelId === 'podcast'
+                      ? 'Dompify Podcast Episode'
+                      : 'Public Catalog Stream'}
                   </span>
                 </>
               )}
