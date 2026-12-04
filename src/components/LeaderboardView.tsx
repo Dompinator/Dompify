@@ -11,7 +11,7 @@ import {
   type RadioChannel,
   type UserProfile,
 } from '../types/rds';
-import { ChannelShieldCover, SongCoverArt } from './HexShieldArt';
+import { ChannelShieldCover, CreatorBadgeIcon, SongCoverArt } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 type LeaderboardTab = 'songs' | 'users' | 'radios' | 'podcasts';
@@ -285,6 +285,7 @@ export function LeaderboardView({
                           {u.planTier === 'pro' && (
                             <Crown className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                           )}
+                          <CreatorBadgeIcon totalStreams={u.totalStreams} size={16} />
                         </div>
                         <div className="text-xs text-slate-400 font-mono tabular-nums">
                           {u.totalStreams.toLocaleString()} streams · {u.totalPlays.toLocaleString()} plays

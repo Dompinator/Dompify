@@ -1018,6 +1018,63 @@
         }
       },
       "required": ["epoch", "resetBy", "resetAt"]
+    },
+    "Album": {
+      "title": "Album",
+      "description": "User-created album grouping at least 4 songs with square cover artwork",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "coverImageURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "trackIds": {
+          "type": "array"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "title",
+        "trackIds",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1096,6 +1153,10 @@
     "/ads/{adId}/chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/AdChunk" },
       "description": "Chunked base64 audio payloads for cross-device AD playback"
+    },
+    "/albums/{albumId}": {
+      "schema": { "$ref": "#/entities/Album" },
+      "description": "User song albums with square artwork and at least 4 songs"
     }
   }
 }

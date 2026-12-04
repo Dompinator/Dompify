@@ -286,6 +286,53 @@ export interface LiveChatMessage {
   createdAtMs: number;
 }
 
+export const MIN_ALBUM_SONGS = 4;
+
+export type CreatorBadgeTier = 'bronze' | 'silver' | 'gold' | 'diamond' | 'platinum' | 'ruby';
+
+export interface CreatorMilestoneBadge {
+  tier: CreatorBadgeTier;
+  label: string;
+  threshold: number;
+}
+
+export const CREATOR_MILESTONE_BADGES: readonly CreatorMilestoneBadge[] = [
+  { tier: 'bronze', label: 'Bronze', threshold: 100 },
+  { tier: 'silver', label: 'Silver', threshold: 500 },
+  { tier: 'gold', label: 'Gold', threshold: 1000 },
+  { tier: 'diamond', label: 'Diamond', threshold: 1500 },
+  { tier: 'platinum', label: 'Platinum', threshold: 2000 },
+  { tier: 'ruby', label: 'Ruby', threshold: 2500 },
+] as const;
+
+export function getCreatorMilestoneBadge(totalStreams: number): CreatorMilestoneBadge | null {
+  const streams = Number(totalStreams || 0);
+  let achieved: CreatorMilestoneBadge | null = null;
+  for (const badge of CREATOR_MILESTONE_BADGES) {
+    if (streams >= badge.threshold) {
+      achieved = badge;
+    }
+  }
+  return achieved;
+}
+
+export function getNextCreatorMilestoneBadge(totalStreams: number): CreatorMilestoneBadge | null {
+  const streams = Number(totalStreams || 0);
+  return CREATOR_MILESTONE_BADGES.find((badge) => streams < badge.threshold) || null;
+}
+
+export interface Album {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  title: string;
+  coverImageURL?: string;
+  trackIds: string[];
+  isPublic: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 export interface AudioTrack {
   id: string;
   ownerId: string;

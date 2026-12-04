@@ -28,7 +28,7 @@ import {
   type RadioChannel,
   type UserProfile,
 } from '../types/rds';
-import { ChannelShieldCover } from './HexShieldArt';
+import { ChannelShieldCover, CreatorBadgeIcon } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 type DiscoverCategory = 'radio' | 'users' | 'podcasts';
@@ -505,6 +505,7 @@ export function DiscoverView({
                       {u.planTier === 'pro' && (
                         <Crown className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                       )}
+                      <CreatorBadgeIcon totalStreams={u.totalStreams} size={16} />
                       {isUserCurrentlyBanned(u, nowMs) && (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/35 text-[10px] font-semibold text-red-300 shrink-0">
                           <Ban className="w-2.5 h-2.5" />

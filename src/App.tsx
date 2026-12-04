@@ -13,10 +13,12 @@ import {
   clearExpiredBan,
   compressAvatarToDataUrl,
   createAccountWithEmailPassword,
+  createAlbum,
   createAudioAd,
   createPodcastEpisode,
   createPodcastShow,
   createRadioChannel,
+  deleteAlbum,
   deleteAudioAd,
   deleteAudioTrack,
   deleteChannelChatMessage,
@@ -64,6 +66,7 @@ import {
   subscribePublicChannels,
   subscribePublicSongs,
   subscribeUserAds,
+  subscribeUserAlbums,
   subscribeUserProfile,
   subscribeUserSongs,
   toggleAdActive,
@@ -72,6 +75,7 @@ import {
   togglePlaylistItemActive,
   toggleTrackVisibility,
   unbanUserAccount,
+  updateAlbum,
   updateChannelSettings,
   updateTrackDetails,
   updateTrackDuration,
@@ -83,6 +87,7 @@ import {
 import {
   getTrendingTop30Songs,
   normalizeAdBreakSeconds,
+  type Album,
   type AudioAd,
   type AudioTrack,
   type ChannelListener,
@@ -124,7 +129,9 @@ function RDSAppContent() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [viewingProfile, setViewingProfile] = useState<UserProfile | null>(null);
   const [viewingProfileSongs, setViewingProfileSongs] = useState<AudioTrack[]>([]);
+  const [viewingProfileAlbums, setViewingProfileAlbums] = useState<Album[]>([]);
   const [viewingProfileAds, setViewingProfileAds] = useState<AudioAd[]>([]);
+  const [activeAlbumQueue, setActiveAlbumQueue] = useState<AudioTrack[]>([]);
   const [activePodcastDetail, setActivePodcastDetail] = useState<Podcast | null>(null);
   const [activeSongMenu, setActiveSongMenu] = useState<AudioTrack | null>(null);
   const [activeChannelMenu, setActiveChannelMenu] = useState<RadioChannel | null>(null);
@@ -157,6 +164,7 @@ function RDSAppContent() {
   const [confirmModal, setConfirmModal] = useState<
     | { kind: 'account'; user: UserProfile }
     | { kind: 'song'; track: AudioTrack }
+    | { kind: 'album'; album: Album }
     | { kind: 'channel'; channel: RadioChannel }
     | { kind: 'ad'; ad: AudioAd }
     | { kind: 'podcast'; podcast: Podcast }
@@ -289,10 +297,11 @@ function RDSAppContent() {
     });
   }, [user, profile, viewerIsDompinator]);
 
-  // Subscribe to songs & ADS for whichever profile modal is open
+  // Subscribe to songs, albums & ADS for whichever profile modal is open
   useEffect(() => {
     if (!viewingProfile) {
       setViewingProfileSongs([]);
+      setViewingProfileAlbums([]);
       setViewingProfileAds([]);
       return;
     }
@@ -302,7 +311,21 @@ function RDSAppContent() {
     const unsubSongs = subscribeUserSongs(
       viewingProfile.uid,
       includePrivate,
-      setViewingProfileSongs
+      (list) => {
+        setViewingProfileSongs(list);
+        setTracksById((prev) => {
+          const next = { ...prev };
+          list.forEach((t) => {
+            next[t.id] = t;
+          });
+          return next;
+        });
+      }
+    );
+    const unsubAlbums = subscribeUserAlbums(
+      viewingProfile.uid,
+      includePrivate,
+      setViewingProfileAlbums
     );
     const unsubAds = subscribeUserAds(
       viewingProfile.uid,
@@ -311,6 +334,7 @@ function RDSAppContent() {
     );
     return () => {
       unsubSongs();
+      unsubAlbums();
       unsubAds();
     };
   }, [viewingProfile?.uid, user?.uid, viewerIsDompinator]);
@@ -658,6 +682,7 @@ function RDSAppContent() {
     next:
       | { kind: 'account'; user: UserProfile }
       | { kind: 'song'; track: AudioTrack }
+      | { kind: 'album'; album: Album }
       | { kind: 'channel'; channel: RadioChannel }
       | { kind: 'ad'; ad: AudioAd }
       | { kind: 'podcast'; podcast: Podcast }
@@ -696,6 +721,7 @@ function RDSAppContent() {
 
   const handlePreviewChannelIntro = async (channel: RadioChannel) => {
     unlockAudioOnGesture();
+    setActiveAlbumQueue([]);
     if (!channel.introId || (channel.introChunkCount || 0) <= 0) return;
 
     if (activeChannelRef.current) {
@@ -760,6 +786,7 @@ function RDSAppContent() {
 
   const handleTuneIn = async (channel: RadioChannel) => {
     unlockAudioOnGesture();
+    setActiveAlbumQueue([]);
 
     if (activeChannelRef.current && activeChannelRef.current.id !== channel.id) {
       void leaveChannelPresence(activeChannelRef.current, user);
@@ -857,8 +884,11 @@ function RDSAppContent() {
     await joinChannelPresence(channel, user, profile?.username);
   };
 
-  const handlePlaySong = async (track: AudioTrack) => {
+  const handlePlaySong = async (track: AudioTrack, keepAlbumQueue = false) => {
     unlockAudioOnGesture();
+    if (!keepAlbumQueue) {
+      setActiveAlbumQueue([]);
+    }
 
     if (activeChannelRef.current) {
       void leaveChannelPresence(activeChannelRef.current, user);
@@ -905,8 +935,18 @@ function RDSAppContent() {
     }
   };
 
+  const handlePlayAlbum = async (album: Album, orderedTracks: AudioTrack[]) => {
+    if (orderedTracks.length === 0) {
+      showNotice(`No playable songs found in album "${album.title}".`);
+      return;
+    }
+    setActiveAlbumQueue(orderedTracks);
+    await handlePlaySong(orderedTracks[0], true);
+  };
+
   const handlePlayAd = async (ad: AudioAd) => {
     unlockAudioOnGesture();
+    setActiveAlbumQueue([]);
 
     if (activeChannelRef.current) {
       void leaveChannelPresence(activeChannelRef.current, user);
@@ -972,6 +1012,7 @@ function RDSAppContent() {
 
   const handlePlayPodcastEpisode = async (podcast: Podcast, episode: PodcastEpisode) => {
     unlockAudioOnGesture();
+    setActiveAlbumQueue([]);
 
     if (activeChannelRef.current) {
       void leaveChannelPresence(activeChannelRef.current, user);
@@ -1052,6 +1093,7 @@ function RDSAppContent() {
   };
 
   const handleStopPlayback = async () => {
+    setActiveAlbumQueue([]);
     if (activeChannelRef.current) {
       await leaveChannelPresence(activeChannelRef.current, user);
       activeChannelRef.current = null;
@@ -1092,6 +1134,10 @@ function RDSAppContent() {
           await safeStop();
         }
         showNotice(`Deleted song "${track.title}".`);
+      } else if (confirmModal.kind === 'album') {
+        const album = confirmModal.album;
+        await deleteAlbum(album);
+        showNotice(`Deleted album "${album.title}". Your songs remain in your profile.`);
       } else if (confirmModal.kind === 'channel') {
         const channel = confirmModal.channel;
         await deleteRadioChannel(profile, channel);
@@ -1524,6 +1570,14 @@ function RDSAppContent() {
           if (playback?.mode === 'channel' && playback.isPlayingIntro) {
             handleFinishChannelIntro(playback.channel?.id);
           } else if (playback?.mode === 'track') {
+            if (activeAlbumQueue.length > 0 && playback.track) {
+              const idx = activeAlbumQueue.findIndex((t) => t.id === playback.track!.id);
+              if (idx >= 0 && idx + 1 < activeAlbumQueue.length) {
+                void handlePlaySong(activeAlbumQueue[idx + 1], true);
+                return;
+              }
+              setActiveAlbumQueue([]);
+            }
             setIsPlaying(false);
           }
         }}
@@ -1677,6 +1731,8 @@ function RDSAppContent() {
         )}
         viewerIsDompinator={viewerIsDompinator}
         userSongs={viewingProfileSongs}
+        userAlbums={viewingProfileAlbums}
+        allKnownTracksById={tracksById}
         userChannels={syncedProfileChannels}
         userPodcasts={syncedProfilePodcasts}
         userAds={viewingProfileAds}
@@ -1738,6 +1794,17 @@ function RDSAppContent() {
           );
           setTracksById((prev) => ({ ...prev, [created.id]: created }));
         }}
+        onCreateAlbum={async (input) => {
+          if (!user || !profile) throw new Error('Sign in required.');
+          const created = await createAlbum(user, profile, input);
+          showNotice(`Created album "${created.title}".`);
+        }}
+        onUpdateAlbum={async (album, updates) => {
+          await updateAlbum(album, updates);
+          showNotice(`Updated album "${updates.title}".`);
+        }}
+        onPlayAlbum={(album, orderedTracks) => void handlePlayAlbum(album, orderedTracks)}
+        onRequestDeleteAlbum={(album) => openConfirmModal({ kind: 'album', album })}
         onToggleSongVisibility={async (track, next) => {
           await toggleTrackVisibility(track, next);
           showNotice(
@@ -1824,6 +1891,8 @@ function RDSAppContent() {
             ? `Delete Episode "${confirmModal.episode.title}"?`
             : confirmModal?.kind === 'song'
             ? `Delete Song "${confirmModal.track.title}"?`
+            : confirmModal?.kind === 'album'
+            ? `Delete Album "${confirmModal.album.title}"?`
             : 'Confirm Deletion'
         }
         description={
@@ -1841,6 +1910,8 @@ function RDSAppContent() {
             ? `This permanently deletes the episode "${confirmModal.episode.title}" and its audio from "${confirmModal.podcast.title}".`
             : confirmModal?.kind === 'song'
             ? `This permanently deletes "${confirmModal.track.title}" and its audio data from the server and website.`
+            : confirmModal?.kind === 'album'
+            ? `This removes the album "${confirmModal.album.title}" from your profile. All songs inside it stay safely in your Songs list and Song Browser.`
             : ''
         }
         confirmLabel={
@@ -1856,6 +1927,8 @@ function RDSAppContent() {
             ? 'Delete Podcast'
             : confirmModal?.kind === 'podcast_episode'
             ? 'Delete Episode'
+            : confirmModal?.kind === 'album'
+            ? 'Delete Album'
             : 'Delete Song'
         }
         onCancel={() => {

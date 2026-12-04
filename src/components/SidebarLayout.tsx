@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Compass,
+  Crown,
   Megaphone,
   Menu,
   Music,
@@ -11,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { UserProfile } from '../types/rds';
-import { DompifyLogo } from './HexShieldArt';
+import { CreatorBadgeIcon, DompifyLogo } from './HexShieldArt';
 
 export type AppSection = 'discover' | 'leaderboard' | 'song_browser' | 'my_channels' | 'ad_menu';
 
@@ -218,6 +219,10 @@ export function SidebarLayout({
                 <span className="text-xs sm:text-sm font-medium text-slate-100 whitespace-nowrap max-w-[130px] truncate">
                   {profile.username}
                 </span>
+                {profile.planTier === 'pro' && (
+                  <Crown className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                )}
+                <CreatorBadgeIcon totalStreams={profile.totalStreams} size={16} />
               </button>
             ) : (
               <button

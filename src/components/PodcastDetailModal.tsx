@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   Check,
+  Crown,
   Headphones,
   Mic,
   Play,
@@ -13,6 +14,7 @@ import {
 import { validateAudioUploadForRole } from '../lib/audioValidator';
 import { formatDuration } from '../lib/cooldowns';
 import type { Podcast, PodcastEpisode, UserProfile } from '../types/rds';
+import { CreatorBadgeIcon } from './HexShieldArt';
 import { MicRecorderWidget } from './MicRecorderWidget';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
@@ -182,8 +184,12 @@ export function PodcastDetailModal({
                 sizeClass="w-8 h-8"
               />
               <div>
-                <div className="text-xs sm:text-sm font-semibold text-white group-hover:text-emerald-300 transition">
-                  {creatorName}
+                <div className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-white group-hover:text-emerald-300 transition">
+                  <span>{creatorName}</span>
+                  {creatorProfile?.planTier === 'pro' && (
+                    <Crown className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  )}
+                  <CreatorBadgeIcon totalStreams={creatorProfile?.totalStreams || 0} size={16} />
                 </div>
                 <div className="text-[11px] text-slate-400">Open creator profile</div>
               </div>

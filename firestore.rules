@@ -541,6 +541,35 @@ service cloud.firestore {
         && data.dataBase64.size() <= 800000;
     }
 
+    function isValidAlbum(data, albumId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'title', 'trackIds', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'title', 'coverImageURL', 'trackIds', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == albumId
+        && isValidId(data.ownerId)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && data.title is string
+        && data.title.size() >= 2
+        && data.title.size() <= 80
+        && (!('coverImageURL' in data) || (data.coverImageURL is string && data.coverImageURL.size() <= 150000))
+        && data.trackIds is list
+        && data.trackIds.size() >= 4
+        && data.trackIds.size() <= 50
+        && data.trackIds[0] is string
+        && data.trackIds[1] is string
+        && data.trackIds[2] is string
+        && data.trackIds[3] is string
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // Connection check doc
     match /test/connection {
       allow get: if true;
@@ -1243,6 +1272,38 @@ service cloud.firestore {
           && isValidId(chunkId)
           && (isOwner(existing().ownerId) || isDompinator());
       }
+    }
+
+    // User Albums (minimum 4 songs per album, displayed as square artwork in profile Songs section)
+    match /albums/{albumId} {
+      allow get: if isValidId(albumId) && (
+        existing().isPublic == true
+        || (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isDompinator()
+      );
+      allow list: if resource.data.isPublic == true
+        || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+        || isDompinator();
+      allow create: if isSignedIn()
+        && isNotBanned()
+        && isValidId(albumId)
+        && isValidAlbum(incoming(), albumId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(albumId)
+        && isValidAlbum(incoming(), albumId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'coverImageURL', 'trackIds', 'isPublic', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn()
+        && isValidId(albumId)
+        && (isOwner(existing().ownerId) || isDompinator());
     }
   }
 }

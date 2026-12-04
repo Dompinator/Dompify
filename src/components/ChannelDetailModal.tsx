@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Camera, Check, Globe, Headphones, Heart, Lock, Play, Trash2, X } from 'lucide-react';
+import { ArrowRight, Camera, Check, Crown, Globe, Headphones, Heart, Lock, Play, Trash2, X } from 'lucide-react';
 import { compressSquareImageToDataUrl } from '../services/rdsService';
 import {
   AD_BREAK_DURATION_OPTIONS,
@@ -16,7 +16,7 @@ import {
   type SongSourceMode,
   type UserProfile,
 } from '../types/rds';
-import { ChannelShieldCover } from './HexShieldArt';
+import { ChannelShieldCover, CreatorBadgeIcon } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 interface ChannelDetailModalProps {
@@ -219,8 +219,12 @@ export function ChannelDetailModal({
                 sizeClass="w-8 h-8"
               />
               <div>
-                <div className="text-sm font-semibold text-white group-hover:text-emerald-300 transition">
-                  {creatorName}
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-white group-hover:text-emerald-300 transition">
+                  <span>{creatorName}</span>
+                  {creatorProfile?.planTier === 'pro' && (
+                    <Crown className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  )}
+                  <CreatorBadgeIcon totalStreams={creatorProfile?.totalStreams || 0} size={16} />
                 </div>
                 <div className="text-[11px] text-slate-400">Open broadcaster profile</div>
               </div>

@@ -48,12 +48,14 @@ import {
 import { STARTER_CHANNELS } from '../lib/seedData';
 import {
   getUtcDateKey,
+  MIN_ALBUM_SONGS,
   normalizeAdBreakSeconds,
   normalizeRadioGenre,
   normalizeSongSourceMode,
   pruneRecentStreamsMap,
   type AdBreakDurationSeconds,
   type AdSelectionMode,
+  type Album,
   type AudioAd,
   type AudioTrack,
   type ChannelListener,
@@ -2405,6 +2407,156 @@ export async function uploadSongToProfile(
   }
 }
 
+// ---------- User Song Albums (displayed above Songs in User Profile, >= 4 songs) ----------
+
+function mapAlbumDoc(id: string, d: Record<string, unknown>): Album {
+  const rawTrackIds = Array.isArray(d.trackIds) ? d.trackIds : [];
+  const trackIds = rawTrackIds
+    .map((x) => String(x || '').trim())
+    .filter((x) => /^[a-zA-Z0-9_-]{1,128}$/.test(x));
+  return {
+    id,
+    ownerId: String(d.ownerId || ''),
+    ownerName: String(d.ownerName || 'Creator'),
+    title: String(d.title || 'Untitled Album'),
+    coverImageURL: d.coverImageURL ? String(d.coverImageURL) : undefined,
+    trackIds,
+    isPublic: d.isPublic !== false,
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
+export function subscribeUserAlbums(
+  uid: string,
+  includePrivate: boolean,
+  onData: (albums: Album[]) => void
+): Unsubscribe {
+  const path = 'albums';
+  const q = includePrivate
+    ? query(collection(db, 'albums'), where('ownerId', '==', uid))
+    : query(
+        collection(db, 'albums'),
+        where('ownerId', '==', uid),
+        where('isPublic', '==', true)
+      );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapAlbumDoc(d.id, d.data()))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function createAlbum(
+  user: User,
+  profile: UserProfile,
+  input: {
+    title: string;
+    trackIds: string[];
+    coverImageURL?: string;
+    isPublic?: boolean;
+  }
+): Promise<Album> {
+  const cleanTitle = input.title.trim().slice(0, 80);
+  if (cleanTitle.length < 2) {
+    throw new Error('Album title must be at least 2 characters.');
+  }
+  const cleanTrackIds = Array.from(
+    new Set(
+      input.trackIds
+        .map((id) => id.trim())
+        .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+    )
+  ).slice(0, 50);
+  if (cleanTrackIds.length < MIN_ALBUM_SONGS) {
+    throw new Error(`Every album requires at least ${MIN_ALBUM_SONGS} songs.`);
+  }
+
+  const albumId = makeId('alb');
+  const path = `albums/${albumId}`;
+  const isPublic = input.isPublic !== false;
+
+  try {
+    await setDoc(doc(db, 'albums', albumId), {
+      id: albumId,
+      ownerId: user.uid,
+      ownerName: profile.username.slice(0, 80),
+      ...(input.coverImageURL ? { coverImageURL: input.coverImageURL.slice(0, 149000) } : {}),
+      title: cleanTitle,
+      trackIds: cleanTrackIds,
+      isPublic,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      id: albumId,
+      ownerId: user.uid,
+      ownerName: profile.username,
+      title: cleanTitle,
+      coverImageURL: input.coverImageURL,
+      trackIds: cleanTrackIds,
+      isPublic,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateAlbum(
+  album: Album,
+  updates: {
+    title: string;
+    trackIds: string[];
+    coverImageURL?: string;
+    isPublic: boolean;
+  }
+): Promise<void> {
+  const cleanTitle = updates.title.trim().slice(0, 80);
+  if (cleanTitle.length < 2) {
+    throw new Error('Album title must be at least 2 characters.');
+  }
+  const cleanTrackIds = Array.from(
+    new Set(
+      updates.trackIds
+        .map((id) => id.trim())
+        .filter((id) => /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+    )
+  ).slice(0, 50);
+  if (cleanTrackIds.length < MIN_ALBUM_SONGS) {
+    throw new Error(`Every album requires at least ${MIN_ALBUM_SONGS} songs.`);
+  }
+
+  const path = `albums/${album.id}`;
+  try {
+    await updateDoc(doc(db, 'albums', album.id), {
+      title: cleanTitle,
+      trackIds: cleanTrackIds,
+      coverImageURL: updates.coverImageURL ? updates.coverImageURL.slice(0, 149000) : '',
+      isPublic: updates.isPublic,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteAlbum(album: Album): Promise<void> {
+  const path = `albums/${album.id}`;
+  try {
+    await deleteDoc(doc(db, 'albums', album.id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 // ---------- User-Created Audio ADS (.mp3/.m4a max 30s, or .wav < 20s; cap 1 Standard / 3 PRO) ----------
 
 function mapAdDoc(id: string, d: Record<string, unknown>): AudioAd {
@@ -2883,10 +3035,11 @@ export async function clearExpiredBan(uid: string): Promise<void> {
 export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise<void> {
   const path = `users/${targetUser.uid}`;
   try {
-    const [channelsSnap, tracksSnap, adsSnap, favsSnap, warnsSnap] = await Promise.all([
+    const [channelsSnap, tracksSnap, adsSnap, albumsSnap, favsSnap, warnsSnap] = await Promise.all([
       getDocs(query(collection(db, 'channels'), where('ownerId', '==', targetUser.uid))),
       getDocs(query(collection(db, 'tracks'), where('ownerId', '==', targetUser.uid))),
       getDocs(query(collection(db, 'ads'), where('ownerId', '==', targetUser.uid))),
+      getDocs(query(collection(db, 'albums'), where('ownerId', '==', targetUser.uid))),
       getDocs(collection(db, 'users', targetUser.uid, 'favorites')),
       getDocs(collection(db, 'users', targetUser.uid, 'warnings')),
     ]);
@@ -2929,6 +3082,7 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
       deletedAudioIds.push(adDoc.id);
     }
 
+    albumsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
     favsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
     warnsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
 

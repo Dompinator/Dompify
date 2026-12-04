@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Camera, Check, Globe, Lock, Play, Trash2, X } from 'lucide-react';
+import { Camera, Check, Crown, Globe, Lock, Play, Trash2, X } from 'lucide-react';
 import { formatDuration } from '../lib/cooldowns';
 import { compressSquareImageToDataUrl } from '../services/rdsService';
 import type { AudioTrack, TrackVisibility, UserProfile } from '../types/rds';
-import { SongCoverArt } from './HexShieldArt';
+import { CreatorBadgeIcon, SongCoverArt } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 interface SongDetailModalProps {
@@ -173,8 +173,12 @@ export function SongDetailModal({
                 sizeClass="w-8 h-8"
               />
               <div>
-                <div className="text-sm font-semibold text-white group-hover:text-emerald-300 transition">
-                  {creatorName}
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-white group-hover:text-emerald-300 transition">
+                  <span>{creatorName}</span>
+                  {creatorProfile?.planTier === 'pro' && (
+                    <Crown className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  )}
+                  <CreatorBadgeIcon totalStreams={creatorProfile?.totalStreams || 0} size={16} />
                 </div>
                 <div className="text-[11px] text-slate-400">Open creator profile</div>
               </div>
