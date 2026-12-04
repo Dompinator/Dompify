@@ -88,7 +88,7 @@ service cloud.firestore {
         && data.planTier in ['standard', 'pro']
         && data.channelCount is int
         && data.channelCount >= 0
-        && data.channelCount <= 3
+        && data.channelCount <= 6
         && data.totalPlays is int
         && data.totalPlays >= 0
         && data.totalStreams is int
@@ -671,7 +671,7 @@ service cloud.firestore {
           || (incoming().diff(existing()).affectedKeys().hasOnly(['channelCount', 'updatedAt'])
               && (isOwner(userId) || isDompinator())
               && (
-                (incoming().channelCount == existing().channelCount + 1 && incoming().channelCount <= (existing().planTier == 'pro' ? 3 : 1))
+                (incoming().channelCount == existing().channelCount + 1 && incoming().channelCount <= (existing().planTier == 'pro' ? 6 : 1))
                 || (incoming().channelCount == existing().channelCount - 1 && incoming().channelCount >= 0)
               ))
           || (incoming().diff(existing()).affectedKeys().hasOnly(['activeAdCount', 'updatedAt'])
@@ -683,7 +683,7 @@ service cloud.firestore {
           || (incoming().diff(existing()).affectedKeys().hasOnly(['podcastCount', 'updatedAt'])
               && (isOwner(userId) || isDompinator())
               && (
-                (incoming().podcastCount == existing().get('podcastCount', 0) + 1 && incoming().podcastCount <= (existing().planTier == 'pro' ? 3 : 1))
+                (incoming().podcastCount == existing().get('podcastCount', 0) + 1 && incoming().podcastCount <= 3)
                 || (incoming().podcastCount == existing().get('podcastCount', 0) - 1 && incoming().podcastCount >= 0)
               ))
           || (incoming().diff(existing()).affectedKeys().hasOnly(['planTier', 'updatedAt']) && isDompinator())
@@ -765,7 +765,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.channelCount == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.channelCount + 1
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.channelCount <= (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.planTier == 'pro' ? 3 : 1);
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.channelCount <= (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.planTier == 'pro' ? 6 : 1);
       allow update: if isSignedIn()
         && isValidId(channelId)
         && isValidChannel(incoming(), channelId)
@@ -950,7 +950,7 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('podcastCount', 0)
           == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('podcastCount', 0) + 1
         && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('podcastCount', 0)
-          <= (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.planTier == 'pro' ? 3 : 1);
+          <= 3;
       allow update: if isSignedIn()
         && isValidId(podcastId)
         && isValidPodcast(incoming(), podcastId)

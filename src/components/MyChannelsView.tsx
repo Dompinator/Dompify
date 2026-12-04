@@ -126,7 +126,7 @@ export function MyChannelsView({
             Sign in to Manage Radio Channels &amp; Podcasts
           </h1>
           <p className="text-sm text-slate-300 leading-relaxed max-w-md mx-auto">
-            Create your 24/7 synchronized radio station, upload custom .mp3, .m4a, and .wav audio, and launch podcasts with file uploads or mic recordings. Standard accounts include 1 radio channel &amp; 1 podcast; PRO accounts unlock up to 3 of both.
+            Create your 24/7 synchronized radio station, upload custom .mp3, .m4a, and .wav audio, and launch podcasts with file uploads or mic recordings. Standard accounts include 1 radio channel &amp; 3 podcasts; PRO accounts unlock up to 6 radio channels &amp; 3 podcasts.
           </p>
           <button
             type="button"
@@ -140,8 +140,8 @@ export function MyChannelsView({
     );
   }
 
-  const maxChannels = profile.planTier === 'pro' ? 3 : 1;
-  const maxPodcasts = profile.planTier === 'pro' ? 3 : 1;
+  const maxChannels = profile.planTier === 'pro' ? 6 : 1;
+  const maxPodcasts = 3;
   const usedChannels = myChannels.length;
   const usedPodcasts = myPodcasts.length;
   const canCreateMore = usedChannels < maxChannels;
@@ -263,8 +263,8 @@ export function MyChannelsView({
               if (!canCreateMore) {
                 setQuotaNotice(
                   profile.planTier === 'pro'
-                    ? 'Maximum 3 radio channels reached for PRO accounts.'
-                    : 'Standard accounts are limited to 1 radio channel. Only Dompinator can promote an account to PRO (up to 3 channels and 3 podcasts).'
+                    ? 'Maximum 6 radio channels reached for PRO accounts.'
+                    : 'Standard accounts are limited to 1 radio channel. Only Dompinator can promote an account to PRO (up to 6 radio channels).'
                 );
                 return;
               }
@@ -282,11 +282,7 @@ export function MyChannelsView({
             onClick={() => {
               setQuotaNotice(null);
               if (!canCreateMorePodcasts) {
-                setQuotaNotice(
-                  profile.planTier === 'pro'
-                    ? 'Maximum 3 podcasts reached for PRO accounts.'
-                    : 'Standard accounts are limited to 1 podcast. Only Dompinator can promote an account to PRO (up to 3 radio channels and 3 podcasts).'
-                );
+                setQuotaNotice('Maximum 3 podcasts reached for your account.');
                 return;
               }
               onToggleCreateForm(false);
@@ -313,7 +309,7 @@ export function MyChannelsView({
           <div className="space-y-1">
             <div className="text-xs text-slate-400">Standard Broadcaster</div>
             <div className="font-display text-lg font-semibold text-white">
-              1 Radio Channel &amp; 1 Podcast Max
+              1 Radio Channel &amp; 3 Podcasts Max
             </div>
             <p className="text-xs text-slate-400">
               Full 5-menu channel dashboard, .mp3/.m4a/.wav uploads, 24/7 universal sync, and podcast episode recording.
@@ -331,7 +327,7 @@ export function MyChannelsView({
               <span>PRO Broadcaster</span>
             </div>
             <div className="font-display text-lg font-semibold text-white">
-              Up to 3 Radio Channels &amp; 3 Podcasts
+              Up to 6 Radio Channels &amp; 3 Podcasts
             </div>
             <p className="text-xs text-slate-400">
               Granted exclusively by the Dompinator account via user profile promotion.

@@ -520,7 +520,7 @@ export function UserProfileModal({
               )}
               <div className="text-xs text-slate-400 mt-0.5">
                 {profile.planTier === 'pro'
-                  ? 'PRO Broadcaster · Up to 3 Channels'
+                  ? 'PRO Broadcaster · Up to 6 Channels'
                   : 'Standard Broadcaster · 1 Channel Max'}
               </div>
               {isOwnProfile && (

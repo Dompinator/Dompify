@@ -1687,7 +1687,7 @@ function RDSAppContent() {
           await updateUserPlanTier(target.uid, nextTier);
           showNotice(
             nextTier === 'pro'
-              ? `Promoted ${target.username} to PRO (up to 3 radio channels & 3 active ADS).`
+              ? `Promoted ${target.username} to PRO (up to 6 radio channels & 3 active ADS).`
               : `Updated ${target.username} back to Standard.`
           );
         }}

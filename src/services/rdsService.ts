@@ -691,11 +691,11 @@ export async function createRadioChannel(
     selectedAdIds?: string[];
   }
 ): Promise<string> {
-  const maxAllowed = profile.planTier === 'pro' ? 3 : 1;
+  const maxAllowed = profile.planTier === 'pro' ? 6 : 1;
   if (profile.channelCount >= maxAllowed) {
     throw new Error(
       profile.planTier === 'pro'
-        ? 'PRO accounts can create up to 3 radio channels maximum.'
+        ? 'PRO accounts can create up to 6 radio channels maximum.'
         : 'Standard accounts can create 1 radio channel maximum.'
     );
   }
@@ -2035,17 +2035,12 @@ export async function createPodcastShow(
     getDocs(query(collection(db, 'podcasts'), where('ownerId', '==', user.uid))),
   ]);
 
-  const planTier = (userSnap.data()?.planTier as PlanTier) || profile.planTier;
-  const maxPodcasts = planTier === 'pro' ? 3 : 1;
+  const maxPodcasts = 3;
   const storedCount = Number(userSnap.data()?.podcastCount ?? profile.podcastCount ?? 0);
   const effectiveUsed = Math.max(storedCount, ownedPodsSnap.size);
 
   if (effectiveUsed >= maxPodcasts) {
-    throw new Error(
-      planTier === 'pro'
-        ? 'PRO accounts can create up to 3 podcasts maximum.'
-        : 'Standard accounts can create 1 podcast maximum. PRO unlocks up to 3 podcasts.'
-    );
+    throw new Error('Accounts can create up to 3 podcasts maximum.');
   }
 
   try {
