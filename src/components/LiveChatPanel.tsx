@@ -4,6 +4,7 @@ import {
   ChevronUp,
   Headphones,
   MessageSquare,
+  Mic,
   Plus,
   Search,
   Send,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { getSharedAudioFrequencyData } from '../lib/audioUnlock';
 import { formatDuration } from '../lib/cooldowns';
+import { liveMicBroadcaster, liveMicStreamPlayer } from '../lib/liveMicAudio';
 import { synthPlayer } from '../lib/synthEngine';
 import type {
   AudioTrack,
@@ -33,6 +35,11 @@ interface LiveChatPanelProps {
   isAudioPlaying: boolean;
   isPlayingIntro?: boolean;
   isPlayingRequest?: boolean;
+  isLiveMicOnAir?: boolean;
+  canLiveRecord?: boolean;
+  isLiveRecording?: boolean;
+  liveMicError?: string | null;
+  onToggleLiveRecording?: () => void;
   isSignedIn: boolean;
   currentUserId: string | null;
   profile: UserProfile | null;
@@ -71,6 +78,11 @@ export function LiveChatPanel({
   isAudioPlaying,
   isPlayingIntro = false,
   isPlayingRequest = false,
+  isLiveMicOnAir = false,
+  canLiveRecord = false,
+  isLiveRecording = false,
+  liveMicError = null,
+  onToggleLiveRecording,
   isSignedIn,
   currentUserId,
   profile,
@@ -128,16 +140,22 @@ export function LiveChatPanel({
 
       let hasLiveSignal = false;
       let hasNonZeroBins = false;
+      const visualActive = isAudioPlaying || isLiveMicOnAir;
 
-      if (isAudioPlaying) {
+      if (isLiveMicOnAir) {
+        hasLiveSignal =
+          liveMicBroadcaster.getFrequencyData(bins) ||
+          liveMicStreamPlayer.getFrequencyData(bins);
+      } else if (isAudioPlaying) {
         hasLiveSignal =
           getSharedAudioFrequencyData(bins) || synthPlayer.getFrequencyData(bins);
-        if (hasLiveSignal) {
-          for (let b = 0; b < bins.length; b++) {
-            if (bins[b] > 2) {
-              hasNonZeroBins = true;
-              break;
-            }
+      }
+
+      if (hasLiveSignal) {
+        for (let b = 0; b < bins.length; b++) {
+          if (bins[b] > 2) {
+            hasNonZeroBins = true;
+            break;
           }
         }
       }
@@ -147,7 +165,11 @@ export function LiveChatPanel({
       const t = performance.now() / 190;
 
       const grad = ctx.createLinearGradient(0, h, 0, 2);
-      if (isAudioPlaying) {
+      if (isLiveMicOnAir) {
+        grad.addColorStop(0, '#DC2626');
+        grad.addColorStop(0.55, '#EF4444');
+        grad.addColorStop(1, '#FCA5A5');
+      } else if (isAudioPlaying) {
         grad.addColorStop(0, '#059669');
         grad.addColorStop(0.55, '#10B981');
         grad.addColorStop(1, '#6EE7B7');
@@ -159,7 +181,7 @@ export function LiveChatPanel({
 
       for (let i = 0; i < barCount; i++) {
         let target = 0.1;
-        if (isAudioPlaying) {
+        if (visualActive) {
           if (hasLiveSignal && hasNonZeroBins) {
             const binIdx = Math.min(
               bins.length - 1,
@@ -193,7 +215,7 @@ export function LiveChatPanel({
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [isAudioPlaying]);
+  }, [isAudioPlaying, isLiveMicOnAir]);
 
   const activeSongRequests = useMemo(() => {
     const playing = songRequests.find((r) => r.status === 'playing');
@@ -306,8 +328,14 @@ export function LiveChatPanel({
           aria-hidden="true"
           className="w-full h-7 block"
         />
-        <span className="pointer-events-none absolute top-1 left-2.5 text-[9px] font-mono uppercase tracking-wider text-emerald-300/75">
-          {isPlayingIntro
+        <span
+          className={`pointer-events-none absolute top-1 left-2.5 text-[9px] font-mono uppercase tracking-wider ${
+            isLiveMicOnAir ? 'text-red-300 font-semibold' : 'text-emerald-300/75'
+          }`}
+        >
+          {isLiveMicOnAir
+            ? 'LIVE MIC · ON AIR'
+            : isPlayingIntro
             ? 'Radio Intro'
             : isPlayingRequest
             ? 'Song Request'
@@ -316,6 +344,21 @@ export function LiveChatPanel({
             : 'Standby'}
         </span>
       </div>
+
+      {/* LIVE Recording On-Air Indicator Banner */}
+      {isLiveMicOnAir && (
+        <div className="px-3 py-1.5 border-b border-red-500/30 bg-red-950/55 flex items-center justify-between gap-2 text-[11px]">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-red-200 truncate">
+            <span className="w-2 h-2 rounded-full bg-red-400 animate-pulse shrink-0" />
+            {isLiveRecording
+              ? 'LIVE MIC ON AIR — Listeners hear you'
+              : `@${channel.ownerName} LIVE on Mic`}
+          </span>
+          <span className="font-mono text-[10px] uppercase tracking-wider text-red-300 shrink-0">
+            Track Paused
+          </span>
+        </div>
+      )}
 
       {/* Song Request + Upvote / Downvote box directly underneath the Music Visualizer */}
       {featured && (
@@ -564,13 +607,13 @@ export function LiveChatPanel({
             </div>
           )}
 
-          {chatError && (
+          {(chatError || liveMicError) && (
             <div className="px-3.5 py-1.5 bg-red-950/50 border-t border-red-500/30 text-[11px] text-red-200">
-              {chatError}
+              {liveMicError || chatError}
             </div>
           )}
 
-          {/* Input Footer (+ Song Request button to the left of chatting text box) */}
+          {/* Input Footer (+ Song Request button + Owner-Only Red MIC button to the right of +) */}
           <div className="p-2.5 border-t border-emerald-500/15 bg-[#09100E]">
             {isSignedIn && profile ? (
               isCurrentUserBanned ? (
@@ -592,6 +635,29 @@ export function LiveChatPanel({
                   >
                     <Plus className="w-4 h-4" />
                   </button>
+                  {canLiveRecord && onToggleLiveRecording && (
+                    <button
+                      type="button"
+                      onClick={onToggleLiveRecording}
+                      aria-label={
+                        isLiveRecording
+                          ? 'Stop LIVE Mic Recording and resume track'
+                          : 'Start LIVE Mic Recording (pauses track for everyone)'
+                      }
+                      title={
+                        isLiveRecording
+                          ? 'Stop LIVE Recording & Resume Track'
+                          : 'Go LIVE on Mic (Pauses track for all listeners)'
+                      }
+                      className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                        isLiveRecording
+                          ? 'border-red-400 bg-red-600 text-white shadow-[0_0_12px_rgba(239,68,68,0.65)] animate-pulse'
+                          : 'border-red-500/60 bg-red-950/60 text-red-400 hover:bg-red-500/25 hover:border-red-400 hover:text-red-300'
+                      }`}
+                    >
+                      <Mic className="w-4 h-4" />
+                    </button>
+                  )}
                   <input
                     type="text"
                     maxLength={280}

@@ -695,6 +695,60 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidLiveBroadcastState(data, channelId) {
+      return data.keys().hasAll([
+          'channelId', 'channelIsPublic', 'ownerId', 'sessionId', 'isLive', 'startedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'channelId', 'channelIsPublic', 'ownerId', 'sessionId', 'isLive', 'startedAt', 'updatedAt'
+        ])
+        && data.channelId is string
+        && data.channelId == channelId
+        && data.channelIsPublic is bool
+        && isValidId(data.ownerId)
+        && isValidId(data.sessionId)
+        && data.isLive is bool
+        && data.startedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLiveBroadcastChunk(data, channelId, chunkId) {
+      return data.keys().hasAll([
+          'id', 'channelId', 'channelIsPublic', 'ownerId', 'sessionId', 'seq', 'sampleRate', 'dataBase64', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'channelId', 'channelIsPublic', 'ownerId', 'sessionId', 'seq', 'sampleRate', 'dataBase64', 'createdAt'
+        ])
+        && data.id is string
+        && data.id == chunkId
+        && data.channelId is string
+        && data.channelId == channelId
+        && data.channelIsPublic is bool
+        && isValidId(data.ownerId)
+        && isValidId(data.sessionId)
+        && data.seq is int
+        && data.seq >= 0
+        && data.sampleRate is int
+        && data.sampleRate >= 8000
+        && data.sampleRate <= 48000
+        && data.dataBase64 is string
+        && data.dataBase64.size() >= 1
+        && data.dataBase64.size() <= 250000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTasteProfile(data, userId) {
+      return data.keys().hasAll(['userId', 'vectorHashes', 'hasData', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'vectorHashes', 'hasData', 'updatedAt'])
+        && data.userId is string
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.vectorHashes is map
+        && data.vectorHashes.size() <= 70
+        && data.hasData is bool
+        && data.updatedAt is timestamp;
+    }
+
     // Connection check doc
     match /test/connection {
       allow get: if true;
@@ -1202,6 +1256,66 @@ service cloud.firestore {
           && isValidId(voteId)
           && (isOwner(existing().voterId) || isChannelOwner(channelId) || isDompinator());
       }
+
+      // Radio Owner LIVE Mic Broadcast State (pauses station track for all tuned listeners)
+      match /liveBroadcast/{docId} {
+        allow get: if isValidId(channelId) && docId == 'state' && (
+          isKnownPublicChannel(channelId)
+          || isChannelOwner(channelId)
+          || isDompinator()
+        );
+        allow list: if resource.data.channelIsPublic == true
+          || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+          || isDompinator();
+        allow create: if isSignedIn()
+          && isNotBanned()
+          && isValidId(channelId)
+          && docId == 'state'
+          && isValidLiveBroadcastState(incoming(), channelId)
+          && incoming().ownerId == request.auth.uid
+          && isChannelOwner(channelId)
+          && incoming().startedAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isSignedIn()
+          && isNotBanned()
+          && isValidId(channelId)
+          && docId == 'state'
+          && isValidLiveBroadcastState(incoming(), channelId)
+          && isChannelOwner(channelId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'sessionId', 'isLive', 'channelIsPublic', 'startedAt', 'updatedAt'
+          ]);
+        allow delete: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(docId)
+          && (isChannelOwner(channelId) || isDompinator());
+      }
+
+      // Radio Owner LIVE Mic PCM Audio Chunks (heard by all tuned-in listeners)
+      match /liveBroadcastChunks/{chunkId} {
+        allow get: if isValidId(channelId) && isValidId(chunkId) && (
+          isKnownPublicChannel(channelId)
+          || isChannelOwner(channelId)
+          || isDompinator()
+        );
+        allow list: if resource.data.channelIsPublic == true
+          || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+          || isDompinator();
+        allow create: if isSignedIn()
+          && isNotBanned()
+          && isValidId(channelId)
+          && isValidId(chunkId)
+          && isValidLiveBroadcastChunk(incoming(), channelId, chunkId)
+          && incoming().ownerId == request.auth.uid
+          && isChannelOwner(channelId)
+          && incoming().createdAt == request.time;
+        allow delete: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(chunkId)
+          && (isChannelOwner(channelId) || isDompinator());
+      }
     }
 
     // Podcasts & Episodes (Sound File Upload or Browser Mic Recording)
@@ -1546,6 +1660,18 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && isValidId(albumId)
         && (isOwner(existing().ownerId) || isDompinator());
+    }
+
+    // Privacy-Preserving Hashed Taste Profiles (WRAPPED-Compare reveals only % match, never stats)
+    match /tasteProfiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isDompinator());
+      allow create, update: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidTasteProfile(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow delete: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isDompinator());
     }
   }
 }

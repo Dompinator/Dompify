@@ -1345,6 +1345,143 @@
         "genresMap",
         "updatedAt"
       ]
+    },
+    "LiveBroadcastState": {
+      "title": "LiveBroadcastState",
+      "description": "Real-time channel owner live microphone override state that pauses the radio track for all listeners",
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelIsPublic": {
+          "type": "boolean"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isLive": {
+          "type": "boolean"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "channelId",
+        "channelIsPublic",
+        "ownerId",
+        "sessionId",
+        "isLive",
+        "startedAt",
+        "updatedAt"
+      ]
+    },
+    "LiveBroadcastChunk": {
+      "title": "LiveBroadcastChunk",
+      "description": "Short 16kHz PCM audio frame streamed live by a radio channel owner for tuned-in listeners",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelIsPublic": {
+          "type": "boolean"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "sampleRate": {
+          "type": "integer"
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "channelId",
+        "channelIsPublic",
+        "ownerId",
+        "sessionId",
+        "seq",
+        "sampleRate",
+        "dataBase64",
+        "createdAt"
+      ]
+    },
+    "TasteProfile": {
+      "title": "TasteProfile",
+      "description": "Privacy-preserving one-way hashed listening taste vector for WRAPPED-Compare similarity matching",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vectorHashes": {
+          "type": "object"
+        },
+        "hasData": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "vectorHashes",
+        "hasData",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1371,6 +1508,10 @@
     "/users/{userId}/wrapped/{docId}": {
       "schema": { "$ref": "#/entities/UserWrappedStats" },
       "description": "Private Dompify WRAPPED listening analytics for userId"
+    },
+    "/tasteProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/TasteProfile" },
+      "description": "Privacy-preserving hashed taste vectors for WRAPPED-Compare similarity %"
     },
     "/removedAccounts/{userId}": {
       "schema": { "$ref": "#/entities/RemovedAccount" },
@@ -1411,6 +1552,14 @@
     "/channels/{channelId}/songRequestVotes/{voteId}": {
       "schema": { "$ref": "#/entities/SongRequestVote" },
       "description": "Individual listener upvote/downvote records on channel song requests"
+    },
+    "/channels/{channelId}/liveBroadcast/{docId}": {
+      "schema": { "$ref": "#/entities/LiveBroadcastState" },
+      "description": "Live mic broadcast on-air state controlled by the channel owner"
+    },
+    "/channels/{channelId}/liveBroadcastChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/LiveBroadcastChunk" },
+      "description": "Real-time 16kHz PCM frames streamed by the radio owner"
     },
     "/podcasts/{podcastId}": {
       "schema": { "$ref": "#/entities/Podcast" },

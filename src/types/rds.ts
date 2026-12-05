@@ -510,3 +510,31 @@ export function createEmptyWrappedStats(userId = 'guest'): UserWrappedStats {
   };
 }
 
+export interface ChannelLiveBroadcastState {
+  channelId: string;
+  channelIsPublic: boolean;
+  ownerId: string;
+  sessionId: string;
+  isLive: boolean;
+  startedAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface LiveBroadcastChunk {
+  id: string;
+  channelId: string;
+  channelIsPublic: boolean;
+  ownerId: string;
+  sessionId: string;
+  seq: number;
+  sampleRate: number;
+  dataBase64: string;
+  createdAtMs: number;
+}
+
+export interface UserTasteProfile {
+  userId: string;
+  vectorHashes: Record<string, number>;
+  hasData: boolean;
+  updatedAtMs: number;
+}

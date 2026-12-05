@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth, testConnection } from './lib/firebase';
 import { unlockAudioOnGesture } from './lib/audioUnlock';
+import { liveMicBroadcaster, liveMicStreamPlayer } from './lib/liveMicAudio';
 import { adToAudioTrack, computeUniversalSyncState } from './lib/universalSync';
 import {
   ACTIVE_LISTENER_TTL_MS,
@@ -12,10 +13,12 @@ import {
   applySongPlayToWrapped,
   attachPublicTrackToChannel,
   banUserAccount,
+  buildHashedTasteProfile,
   changeUsername,
   checkAndEnforceRemovedAccount,
   clearExpiredBan,
   compressAvatarToDataUrl,
+  computeTasteSimilarityPercent,
   createAccountWithEmailPassword,
   createAlbum,
   createAudioAd,
@@ -33,6 +36,7 @@ import {
   dismissUserWarning,
   ensureGlobalStatsResetOnce,
   ensureUserProfile,
+  fetchUserTasteProfile,
   heartbeatChannelPresence,
   isDompinatorAccount,
   isUserCurrentlyBanned,
@@ -56,14 +60,19 @@ import {
   saveLocalWrappedStats,
   saveWrappedStatsToFirestore,
   sendChannelChatMessage,
+  sendLiveBroadcastChunk,
   sendUserWarning,
   setFavoriteChannel,
   signInWithEmailPassword,
   signInWithGooglePopup,
+  startChannelLiveBroadcast,
+  stopChannelLiveBroadcast,
   submitChannelSongRequest,
   subscribeActiveAds,
   subscribeAllUsers,
   subscribeChannelListeners,
+  subscribeChannelLiveBroadcastChunks,
+  subscribeChannelLiveBroadcastState,
   subscribeChannelMessages,
   subscribeChannelSongRequestVotes,
   subscribeChannelSongRequests,
@@ -81,6 +90,7 @@ import {
   subscribeUserAlbums,
   subscribeUserProfile,
   subscribeUserSongs,
+  syncMyTasteProfile,
   toggleAdActive,
   toggleChannelAdsActive,
   toggleChannelIntroEnabled,
@@ -106,6 +116,7 @@ import {
   type AudioAd,
   type AudioTrack,
   type ChannelListener,
+  type ChannelLiveBroadcastState,
   type ChannelSongRequest,
   type LiveChatMessage,
   type PlaylistItem,
@@ -202,14 +213,25 @@ function RDSAppContent() {
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
 
-  // Playback state
+  // Playback state & LIVE Mic Broadcast
   const [playback, setPlayback] = useState<ActivePlayback | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [liveBroadcastState, setLiveBroadcastState] =
+    useState<ChannelLiveBroadcastState | null>(null);
+  const [isLiveRecording, setIsLiveRecording] = useState(false);
+  const [liveMicError, setLiveMicError] = useState<string | null>(null);
   const activeChannelRef = useRef<RadioChannel | null>(null);
   const lastLoadedTrackIdRef = useRef<string | null>(null);
   const lastRadioSlotKeyRef = useRef<string | null>(null);
   const activeSongRequestRef = useRef<ChannelSongRequest | null>(null);
+  const liveMicSessionRef = useRef<{
+    channel: RadioChannel;
+    sessionId: string;
+    seq: number;
+  } | null>(null);
+  const playedLiveChunkIdsRef = useRef<Set<string>>(new Set());
+  const liveMicJoinTimeRef = useRef<number>(Date.now());
   const clearedExpiredBanRef = useRef<string | null>(null);
   const statsResetCheckedRef = useRef<string | null>(null);
   const wrappedStatsRef = useRef<UserWrappedStats>(wrappedStats);
@@ -231,6 +253,7 @@ function RDSAppContent() {
     wrappedFlushTimerRef.current = window.setTimeout(() => {
       wrappedFlushTimerRef.current = null;
       void saveWrappedStatsToFirestore(uid, wrappedStatsRef.current);
+      void syncMyTasteProfile(uid, wrappedStatsRef.current);
     }, 1800);
   };
 
@@ -331,7 +354,12 @@ function RDSAppContent() {
     const unsubMyCh = subscribeMyChannels(user.uid, setMyChannels);
     const unsubFavs = subscribeMyFavoriteChannelIds(user.uid, setFavoriteChannelIdsList);
     const unsubWarns = subscribeMyActiveWarnings(user.uid, setActiveWarnings);
-    const unsubWrapped = subscribeMyWrappedStats(user.uid, setWrappedStats);
+    const unsubWrapped = subscribeMyWrappedStats(user.uid, (nextWrapped) => {
+      setWrappedStats(nextWrapped);
+      if (nextWrapped.totalListens > 0) {
+        void syncMyTasteProfile(user.uid, nextWrapped);
+      }
+    });
     return () => {
       unsubMyCh();
       unsubFavs();
@@ -533,15 +561,22 @@ function RDSAppContent() {
     return result;
   }, [listenerSubTargets, channelListenersMap, nowMs, playback?.mode, playback?.channel?.id, user?.uid]);
 
-  // Subscribe to LIVE Chat messages, song requests & votes when listening to any channel
+  // Subscribe to LIVE Chat messages, song requests, votes & live mic state when tuned into a radio
   useEffect(() => {
     if (playback?.mode !== 'channel' || !playback.channel) {
       setLiveChatMessages([]);
       setChannelSongRequests([]);
       setChannelSongRequestVotes([]);
+      setLiveBroadcastState(null);
+      setLiveMicError(null);
+      liveMicStreamPlayer.stop();
+      playedLiveChunkIdsRef.current.clear();
       return;
     }
     const ch = playback.channel;
+    liveMicJoinTimeRef.current = Date.now();
+    playedLiveChunkIdsRef.current.clear();
+
     const unsubChat = subscribeChannelMessages(
       ch.id,
       ch.isPublic,
@@ -563,12 +598,72 @@ function RDSAppContent() {
       viewerIsDompinator,
       setChannelSongRequestVotes
     );
+    const unsubLiveState = ch.isStarterDemo
+      ? () => undefined
+      : subscribeChannelLiveBroadcastState(ch.id, (nextState) => {
+          setLiveBroadcastState(nextState);
+          if (!nextState?.isLive) {
+            liveMicStreamPlayer.stop();
+          }
+        });
     return () => {
       unsubChat();
       unsubReq();
       unsubVotes();
+      unsubLiveState();
     };
   }, [playback?.mode, playback?.channel?.id, playback?.channel?.isPublic, viewerIsDompinator]);
+
+  // Subscribe & play real-time owner LIVE Mic PCM frames for everyone listening (except owner's own local mic)
+  useEffect(() => {
+    if (
+      playback?.mode !== 'channel' ||
+      !playback.channel ||
+      playback.channel.isStarterDemo ||
+      !liveBroadcastState?.isLive ||
+      !liveBroadcastState.sessionId
+    ) {
+      liveMicStreamPlayer.stop();
+      return;
+    }
+
+    if (isLiveRecording && user && liveBroadcastState.ownerId === user.uid) {
+      return;
+    }
+
+    const ch = playback.channel;
+    const sessionId = liveBroadcastState.sessionId;
+    liveMicJoinTimeRef.current = Date.now();
+    liveMicStreamPlayer.unlock();
+
+    return subscribeChannelLiveBroadcastChunks(
+      ch.id,
+      ch.isPublic,
+      ch.ownerId,
+      viewerIsDompinator,
+      sessionId,
+      (chunks) => {
+        for (const c of chunks) {
+          if (playedLiveChunkIdsRef.current.has(c.id)) continue;
+          if (c.createdAtMs > 0 && c.createdAtMs < liveMicJoinTimeRef.current - 6000) {
+            playedLiveChunkIdsRef.current.add(c.id);
+            continue;
+          }
+          playedLiveChunkIdsRef.current.add(c.id);
+          liveMicStreamPlayer.enqueuePcmBase64(c.dataBase64, c.sampleRate);
+        }
+      }
+    );
+  }, [
+    playback?.mode,
+    playback?.channel?.id,
+    playback?.channel?.isPublic,
+    liveBroadcastState?.isLive,
+    liveBroadcastState?.sessionId,
+    isLiveRecording,
+    user?.uid,
+    viewerIsDompinator,
+  ]);
 
   // Accumulate real-time listening seconds for Dompify WRAPPED every 5 seconds while audio is playing
   useEffect(() => {
@@ -607,7 +702,7 @@ function RDSAppContent() {
     podcasts,
   ]);
 
-  // Keep true live presence alive with a 20s heartbeat + clean leave on tab close
+  // Keep true live presence alive with a 20s heartbeat + clean leave & live-mic reset on tab close
   useEffect(() => {
     if (playback?.mode !== 'channel' || !playback.channel || !user) return;
     const ch = playback.channel;
@@ -615,6 +710,12 @@ function RDSAppContent() {
       void heartbeatChannelPresence(ch, user, profile?.username);
     }, 20_000);
     const handleUnload = () => {
+      if (liveMicSessionRef.current) {
+        const active = liveMicSessionRef.current;
+        liveMicBroadcaster.stop(false);
+        liveMicSessionRef.current = null;
+        void stopChannelLiveBroadcast(active.channel, user, active.sessionId);
+      }
       if (activeChannelRef.current) {
         void leaveChannelPresence(activeChannelRef.current, user);
       }
@@ -638,10 +739,12 @@ function RDSAppContent() {
 
   const currentUserIsBanned = isUserCurrentlyBanned(profile, nowMs);
 
-  // Stop audio immediately if signed-in user is banned; auto-clear expired timed ban
+  // Stop audio & live mic immediately if signed-in user is banned; auto-clear expired timed ban
   useEffect(() => {
     if (!profile) return;
     if (currentUserIsBanned) {
+      void stopOwnerLiveBroadcast(false);
+      liveMicStreamPlayer.stop();
       if (activeChannelRef.current) {
         void leaveChannelPresence(activeChannelRef.current, user);
         activeChannelRef.current = null;
@@ -965,7 +1068,68 @@ function RDSAppContent() {
     setConfirmModal(next);
   };
 
+  const stopOwnerLiveBroadcast = async (announce = false) => {
+    const activeSession = liveMicSessionRef.current;
+    liveMicBroadcaster.stop(true);
+    liveMicSessionRef.current = null;
+    setIsLiveRecording(false);
+    if (activeSession && user) {
+      await stopChannelLiveBroadcast(activeSession.channel, user, activeSession.sessionId);
+      if (announce) {
+        showNotice(`LIVE Mic ended — ${activeSession.channel.name} resumed.`);
+      }
+    }
+  };
+
+  const handleToggleLiveRecording = async () => {
+    if (!user || !playback || playback.mode !== 'channel' || !playback.channel) return;
+    const ch = playback.channel;
+    if (ch.ownerId !== user.uid || ch.isStarterDemo || currentUserIsBanned) return;
+
+    unlockAudioOnGesture();
+    liveMicStreamPlayer.unlock();
+    setLiveMicError(null);
+
+    if (liveMicSessionRef.current) {
+      await stopOwnerLiveBroadcast(true);
+      return;
+    }
+
+    let activeSessionId: string | null = null;
+    let seq = 0;
+
+    try {
+      await liveMicBroadcaster.start((dataBase64, sampleRate) => {
+        if (!activeSessionId || !liveMicSessionRef.current) return;
+        const nextSeq = seq++;
+        liveMicSessionRef.current.seq = seq;
+        void sendLiveBroadcastChunk(ch, user, activeSessionId, nextSeq, sampleRate, dataBase64);
+      });
+
+      const sessionId = await startChannelLiveBroadcast(ch, user);
+      activeSessionId = sessionId;
+      liveMicSessionRef.current = { channel: ch, sessionId, seq };
+      setIsLiveRecording(true);
+      showNotice(`LIVE Mic ON AIR on ${ch.name} — Station track paused for everyone.`);
+    } catch (err) {
+      liveMicBroadcaster.stop(false);
+      if (activeSessionId) {
+        void stopChannelLiveBroadcast(ch, user, activeSessionId);
+      }
+      liveMicSessionRef.current = null;
+      setIsLiveRecording(false);
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Microphone permission denied or unavailable.';
+      setLiveMicError(msg);
+      showNotice(msg);
+    }
+  };
+
   const handleSignOut = async () => {
+    await stopOwnerLiveBroadcast(false);
+    liveMicStreamPlayer.stop();
     if (activeChannelRef.current) {
       await leaveChannelPresence(activeChannelRef.current, user);
     }
@@ -1090,7 +1254,11 @@ function RDSAppContent() {
 
   const handleTuneIn = async (channel: RadioChannel) => {
     unlockAudioOnGesture();
+    liveMicStreamPlayer.unlock();
     setActiveAlbumQueue([]);
+    if (liveMicSessionRef.current && liveMicSessionRef.current.channel.id !== channel.id) {
+      await stopOwnerLiveBroadcast(false);
+    }
 
     if (activeChannelRef.current && activeChannelRef.current.id !== channel.id) {
       void leaveChannelPresence(activeChannelRef.current, user);
@@ -1193,6 +1361,8 @@ function RDSAppContent() {
 
   const handlePlaySong = async (track: AudioTrack, keepAlbumQueue = false) => {
     unlockAudioOnGesture();
+    await stopOwnerLiveBroadcast(false);
+    liveMicStreamPlayer.stop();
     if (!keepAlbumQueue) {
       setActiveAlbumQueue([]);
     }
@@ -1256,6 +1426,8 @@ function RDSAppContent() {
 
   const handlePlayAd = async (ad: AudioAd) => {
     unlockAudioOnGesture();
+    await stopOwnerLiveBroadcast(false);
+    liveMicStreamPlayer.stop();
     setActiveAlbumQueue([]);
 
     if (activeChannelRef.current) {
@@ -1322,6 +1494,8 @@ function RDSAppContent() {
 
   const handlePlayPodcastEpisode = async (podcast: Podcast, episode: PodcastEpisode) => {
     unlockAudioOnGesture();
+    await stopOwnerLiveBroadcast(false);
+    liveMicStreamPlayer.stop();
     setActiveAlbumQueue([]);
 
     if (activeChannelRef.current) {
@@ -1404,6 +1578,8 @@ function RDSAppContent() {
   };
 
   const handleStopPlayback = async () => {
+    await stopOwnerLiveBroadcast(false);
+    liveMicStreamPlayer.stop();
     setActiveAlbumQueue([]);
     if (activeChannelRef.current) {
       await leaveChannelPresence(activeChannelRef.current, user);
@@ -1604,7 +1780,12 @@ function RDSAppContent() {
         onOpenMyProfile={() => {
           if (profile) setViewingProfile(profile);
         }}
-        onOpenWrapped={() => setWrappedModalOpen(true)}
+        onOpenWrapped={() => {
+          setWrappedModalOpen(true);
+          if (user) {
+            void syncMyTasteProfile(user.uid, wrappedStatsRef.current);
+          }
+        }}
         onCreateChannelShortcut={() => {
           setSelectedDashboardChannelId(null);
           setActiveSection('my_channels');
@@ -1851,6 +2032,16 @@ function RDSAppContent() {
           isAudioPlaying={Boolean(isPlaying && !playback.isLoading && !playback.playbackError)}
           isPlayingIntro={Boolean(playback.isPlayingIntro)}
           isPlayingRequest={Boolean(playback.isPlayingRequest)}
+          isLiveMicOnAir={Boolean(isLiveRecording || liveBroadcastState?.isLive)}
+          canLiveRecord={Boolean(
+            user &&
+              !currentUserIsBanned &&
+              playback.channel.ownerId === user.uid &&
+              !playback.channel.isStarterDemo
+          )}
+          isLiveRecording={isLiveRecording}
+          liveMicError={liveMicError}
+          onToggleLiveRecording={() => void handleToggleLiveRecording()}
           isSignedIn={Boolean(user)}
           currentUserId={user?.uid || null}
           profile={profile}
@@ -1914,6 +2105,9 @@ function RDSAppContent() {
       <LivePlayerDock
         playback={playback}
         isPlaying={isPlaying}
+        isLiveMicPaused={Boolean(
+          playback?.mode === 'channel' && (isLiveRecording || liveBroadcastState?.isLive)
+        )}
         onTogglePlayPause={() => setIsPlaying((p) => !p)}
         onStop={() => void handleStopPlayback()}
         onSkipIntro={() => handleFinishChannelIntro()}
@@ -2216,12 +2410,31 @@ function RDSAppContent() {
         onClose={() => setWrappedModalOpen(false)}
         stats={wrappedStats}
         profile={profile}
+        isSignedIn={Boolean(user)}
+        allUsers={allUsers}
         tracksById={tracksById}
         channels={[...publicChannels, ...myChannels]}
         podcasts={podcasts}
         onPlaySong={(t) => void handlePlaySong(t)}
         onTuneIn={(ch) => void handleTuneIn(ch)}
         onOpenPodcast={(pod) => setActivePodcastDetail(pod)}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onCompareTaste={async (targetUser) => {
+          if (!user) {
+            return { status: 'missing_self' };
+          }
+          const myHashed = await buildHashedTasteProfile(user.uid, wrappedStatsRef.current);
+          if (!myHashed.hasData) {
+            return { status: 'missing_self' };
+          }
+          void syncMyTasteProfile(user.uid, wrappedStatsRef.current);
+          const theirHashed = await fetchUserTasteProfile(targetUser.uid);
+          if (!theirHashed || !theirHashed.hasData) {
+            return { status: 'missing_target' };
+          }
+          const matchPercent = computeTasteSimilarityPercent(myHashed, theirHashed);
+          return { status: 'ok', matchPercent };
+        }}
       />
 
       {/* Persistent Account Warning Popup (stays until closed or re-appears next visit) */}

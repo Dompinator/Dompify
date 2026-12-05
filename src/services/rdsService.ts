@@ -60,8 +60,10 @@ import {
   type AudioAd,
   type AudioTrack,
   type ChannelListener,
+  type ChannelLiveBroadcastState,
   type ChannelSongRequest,
   type CoverType,
+  type LiveBroadcastChunk,
   type LiveChatMessage,
   type PatternBlock,
   type PlanTier,
@@ -76,6 +78,7 @@ import {
   type TrackKind,
   type TrackVisibility,
   type UserProfile,
+  type UserTasteProfile,
   type UserWarning,
   type UserWrappedStats,
   type WrappedArtistEntry,
@@ -951,6 +954,8 @@ export async function deleteRadioChannel(
       songReqSnap,
       songVoteSnap,
       msgsSnap,
+      liveStateSnap,
+      liveChunksSnap,
     ] = await Promise.all([
       getDocs(playlistQuery),
       getDocs(listenersQuery),
@@ -960,6 +965,8 @@ export async function deleteRadioChannel(
       getDocs(collection(db, 'channels', channel.id, 'songRequests')).catch(() => null),
       getDocs(collection(db, 'channels', channel.id, 'songRequestVotes')).catch(() => null),
       getDocs(collection(db, 'channels', channel.id, 'messages')).catch(() => null),
+      getDocs(collection(db, 'channels', channel.id, 'liveBroadcast')).catch(() => null),
+      getDocs(collection(db, 'channels', channel.id, 'liveBroadcastChunks')).catch(() => null),
     ]);
 
     const channelTracksDocs = rawTracksSnap.docs.filter(
@@ -976,6 +983,8 @@ export async function deleteRadioChannel(
     songReqSnap?.docs.forEach((d) => subRefs.push(d.ref));
     songVoteSnap?.docs.forEach((d) => subRefs.push(d.ref));
     msgsSnap?.docs.forEach((d) => subRefs.push(d.ref));
+    liveStateSnap?.docs.forEach((d) => subRefs.push(d.ref));
+    liveChunksSnap?.docs.forEach((d) => subRefs.push(d.ref));
 
     const deletedTrackIds: string[] = [];
     for (const tDoc of channelTracksDocs) {
@@ -3136,13 +3145,15 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
     const deletedAudioIds: string[] = [];
 
     for (const chDoc of channelsSnap.docs) {
-      const [plSnap, lsSnap, icSnap, srSnap, svSnap, msgSnap] = await Promise.all([
+      const [plSnap, lsSnap, icSnap, srSnap, svSnap, msgSnap, lbSnap, lbcSnap] = await Promise.all([
         getDocs(collection(db, 'channels', chDoc.id, 'playlistItems')),
         getDocs(collection(db, 'channels', chDoc.id, 'listeners')),
         getDocs(collection(db, 'channels', chDoc.id, 'introChunks')),
         getDocs(collection(db, 'channels', chDoc.id, 'songRequests')).catch(() => null),
         getDocs(collection(db, 'channels', chDoc.id, 'songRequestVotes')).catch(() => null),
         getDocs(collection(db, 'channels', chDoc.id, 'messages')).catch(() => null),
+        getDocs(collection(db, 'channels', chDoc.id, 'liveBroadcast')).catch(() => null),
+        getDocs(collection(db, 'channels', chDoc.id, 'liveBroadcastChunks')).catch(() => null),
       ]);
       plSnap.docs.forEach((d) => refsToDelete.push(d.ref));
       lsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
@@ -3150,6 +3161,8 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
       srSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
       svSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
       msgSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
+      lbSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
+      lbcSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
       if (chDoc.data().introId) {
         deletedAudioIds.push(String(chDoc.data().introId));
       }
@@ -3181,6 +3194,11 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
     warnsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
     topFansSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
     wrappedSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
+
+    const tasteSnap = await getDoc(doc(db, 'tasteProfiles', targetUser.uid)).catch(() => null);
+    if (tasteSnap?.exists()) {
+      refsToDelete.push(tasteSnap.ref);
+    }
 
     if (targetUser.username) {
       const unameSnap = await getDoc(doc(db, 'usernames', targetUser.username.toLowerCase()));
@@ -4055,5 +4073,364 @@ export function applyListeningSecondsToWrapped(
   }
 
   return sanitizeWrappedStatsForStorage(next, prev.userId);
+}
+
+// ---------- Radio Owner LIVE Mic Broadcast (Everyone Hears + Track Paused) ----------
+
+export function subscribeChannelLiveBroadcastState(
+  channelId: string,
+  onData: (state: ChannelLiveBroadcastState | null) => void
+): Unsubscribe {
+  const path = `channels/${channelId}/liveBroadcast/state`;
+  return onSnapshot(
+    doc(db, 'channels', channelId, 'liveBroadcast', 'state'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const raw = snap.data();
+      onData({
+        channelId: String(raw.channelId || channelId),
+        channelIsPublic: Boolean(raw.channelIsPublic),
+        ownerId: String(raw.ownerId || ''),
+        sessionId: String(raw.sessionId || ''),
+        isLive: Boolean(raw.isLive),
+        startedAtMs: tsToMs(raw.startedAt),
+        updatedAtMs: tsToMs(raw.updatedAt),
+      });
+    },
+    (error) => {
+      console.warn(`Live broadcast state warning on ${path}:`, error);
+    }
+  );
+}
+
+export function subscribeChannelLiveBroadcastChunks(
+  channelId: string,
+  channelIsPublic: boolean,
+  ownerId: string,
+  isDompinator: boolean,
+  sessionId: string,
+  onChunks: (chunks: LiveBroadcastChunk[]) => void
+): Unsubscribe {
+  const path = `channels/${channelId}/liveBroadcastChunks`;
+  const q =
+    isDompinator || (auth.currentUser && auth.currentUser.uid === ownerId)
+      ? collection(db, 'channels', channelId, 'liveBroadcastChunks')
+      : channelIsPublic
+      ? query(
+          collection(db, 'channels', channelId, 'liveBroadcastChunks'),
+          where('channelIsPublic', '==', true)
+        )
+      : query(
+          collection(db, 'channels', channelId, 'liveBroadcastChunks'),
+          where('ownerId', '==', ownerId)
+        );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: LiveBroadcastChunk[] = snap.docs
+        .map((d) => {
+          const raw = d.data();
+          return {
+            id: d.id,
+            channelId: String(raw.channelId || channelId),
+            channelIsPublic: Boolean(raw.channelIsPublic),
+            ownerId: String(raw.ownerId || ownerId),
+            sessionId: String(raw.sessionId || ''),
+            seq: Number(raw.seq || 0),
+            sampleRate: Number(raw.sampleRate || 16000),
+            dataBase64: String(raw.dataBase64 || ''),
+            createdAtMs: tsToMs(raw.createdAt),
+          };
+        })
+        .filter((c) => c.sessionId === sessionId && c.dataBase64.length > 0)
+        .sort((a, b) => a.seq - b.seq);
+      onChunks(list);
+    },
+    (error) => {
+      console.warn(`Live broadcast chunks warning on ${path}:`, error);
+    }
+  );
+}
+
+export async function startChannelLiveBroadcast(
+  channel: RadioChannel,
+  user: User
+): Promise<string> {
+  if (channel.ownerId !== user.uid) {
+    throw new Error('Only the radio owner can start a LIVE Mic broadcast.');
+  }
+  const sessionId = makeId('mic');
+  const statePath = `channels/${channel.id}/liveBroadcast/state`;
+  try {
+    const oldChunks = await getDocs(
+      query(
+        collection(db, 'channels', channel.id, 'liveBroadcastChunks'),
+        where('ownerId', '==', user.uid)
+      )
+    ).catch(() => null);
+    if (oldChunks && !oldChunks.empty) {
+      await commitDeletesChunked(oldChunks.docs.map((d) => d.ref)).catch(() => {
+        // Non-fatal cleanup
+      });
+    }
+
+    await setDoc(doc(db, 'channels', channel.id, 'liveBroadcast', 'state'), {
+      channelId: channel.id,
+      channelIsPublic: channel.isPublic,
+      ownerId: user.uid,
+      sessionId,
+      isLive: true,
+      startedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return sessionId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, statePath);
+  }
+}
+
+export async function sendLiveBroadcastChunk(
+  channel: RadioChannel,
+  user: User,
+  sessionId: string,
+  seq: number,
+  sampleRate: number,
+  dataBase64: string
+): Promise<void> {
+  if (channel.ownerId !== user.uid || !dataBase64) return;
+  const chunkId = `${sessionId}_${seq}`;
+  try {
+    await setDoc(doc(db, 'channels', channel.id, 'liveBroadcastChunks', chunkId), {
+      id: chunkId,
+      channelId: channel.id,
+      channelIsPublic: channel.isPublic,
+      ownerId: user.uid,
+      sessionId,
+      seq: Math.max(0, Math.floor(seq)),
+      sampleRate: Math.max(8000, Math.min(48000, Math.round(sampleRate))),
+      dataBase64: dataBase64.slice(0, 249000),
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal drop if network drops a single frame
+  }
+}
+
+export async function stopChannelLiveBroadcast(
+  channel: RadioChannel,
+  user: User,
+  sessionId: string
+): Promise<void> {
+  if (channel.ownerId !== user.uid) return;
+  try {
+    await setDoc(doc(db, 'channels', channel.id, 'liveBroadcast', 'state'), {
+      channelId: channel.id,
+      channelIsPublic: channel.isPublic,
+      ownerId: user.uid,
+      sessionId: sessionId || makeId('mic'),
+      isLive: false,
+      startedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const oldChunks = await getDocs(
+      query(
+        collection(db, 'channels', channel.id, 'liveBroadcastChunks'),
+        where('ownerId', '==', user.uid)
+      )
+    ).catch(() => null);
+    if (oldChunks && !oldChunks.empty) {
+      await commitDeletesChunked(oldChunks.docs.map((d) => d.ref)).catch(() => {
+        // Ignore cleanup failures
+      });
+    }
+  } catch {
+    // Non-fatal stop update
+  }
+}
+
+// ---------- WRAPPED-Compare Privacy-Preserving Hashed Taste Vectors ----------
+
+async function sha256Prefix12(raw: string): Promise<string> {
+  const normalized = raw.trim().toLowerCase();
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalized));
+      const bytes = Array.from(new Uint8Array(buf)).slice(0, 6);
+      return bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch {
+    // Fallback deterministic FNV-1a 48-bit hex
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < normalized.length; i++) {
+    const c = normalized.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0)
+    .toString(16)
+    .padStart(8, '0')}`.slice(0, 12);
+}
+
+export async function buildHashedTasteProfile(
+  uid: string,
+  stats: UserWrappedStats
+): Promise<UserTasteProfile> {
+  const rawVector: Record<string, number> = {};
+
+  const topArtists = Object.values(stats.artistsMap || {})
+    .sort((a, b) => b.plays * 3 + b.seconds / 60 - (a.plays * 3 + a.seconds / 60))
+    .slice(0, 25);
+  const topTracks = Object.values(stats.tracksMap || {})
+    .sort((a, b) => b.plays * 3 + b.seconds / 60 - (a.plays * 3 + a.seconds / 60))
+    .slice(0, 25);
+  const topGenres = Object.entries(stats.genresMap || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 15);
+
+  await Promise.all([
+    ...topArtists.map(async (a) => {
+      const h = await sha256Prefix12(`artist:${a.name}`);
+      const w = Math.max(0.1, a.plays * 3 + a.seconds / 60);
+      rawVector[`a_${h}`] = (rawVector[`a_${h}`] || 0) + w;
+    }),
+    ...topTracks.map(async (t) => {
+      const h = await sha256Prefix12(`track:${t.id}`);
+      const w = Math.max(0.1, t.plays * 3 + t.seconds / 60);
+      rawVector[`t_${h}`] = (rawVector[`t_${h}`] || 0) + w;
+    }),
+    ...topGenres.map(async ([genre, score]) => {
+      const h = await sha256Prefix12(`genre:${genre}`);
+      const w = Math.max(0.1, Number(score || 0) * 2);
+      rawVector[`g_${h}`] = (rawVector[`g_${h}`] || 0) + w;
+    }),
+  ]);
+
+  // Normalize per bucket so stored map exposes zero raw counts or identities
+  const vectorHashes: Record<string, number> = {};
+  for (const prefix of ['a_', 't_', 'g_']) {
+    const entries = Object.entries(rawVector).filter(([k]) => k.startsWith(prefix));
+    const norm = Math.sqrt(entries.reduce((acc, [, v]) => acc + v * v, 0));
+    if (norm > 0) {
+      for (const [k, v] of entries) {
+        vectorHashes[k] = Number((v / norm).toFixed(4));
+      }
+    }
+  }
+
+  return {
+    userId: uid,
+    vectorHashes,
+    hasData: Object.keys(vectorHashes).length > 0 && stats.totalListens > 0,
+    updatedAtMs: Date.now(),
+  };
+}
+
+export async function syncMyTasteProfile(uid: string, stats: UserWrappedStats): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  try {
+    const hashed = await buildHashedTasteProfile(uid, stats);
+    await setDoc(doc(db, 'tasteProfiles', uid), {
+      userId: uid,
+      vectorHashes: hashed.vectorHashes,
+      hasData: hashed.hasData,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal hashed taste sync
+  }
+}
+
+export async function fetchUserTasteProfile(targetUid: string): Promise<UserTasteProfile | null> {
+  try {
+    const snap = await getDoc(doc(db, 'tasteProfiles', targetUid));
+    if (!snap.exists()) return null;
+    const raw = snap.data();
+    const rawVec =
+      raw.vectorHashes && typeof raw.vectorHashes === 'object'
+        ? (raw.vectorHashes as Record<string, unknown>)
+        : {};
+    const vectorHashes: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rawVec)) {
+      const num = Number(v);
+      if (Number.isFinite(num) && num > 0) {
+        vectorHashes[k] = num;
+      }
+    }
+    return {
+      userId: String(raw.userId || targetUid),
+      vectorHashes,
+      hasData: Boolean(raw.hasData) && Object.keys(vectorHashes).length > 0,
+      updatedAtMs: tsToMs(raw.updatedAt),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function bucketCosineSimilarity(
+  vecA: Record<string, number>,
+  vecB: Record<string, number>,
+  prefix: string
+): { hasBoth: boolean; score: number } {
+  const keysA = Object.keys(vecA).filter((k) => k.startsWith(prefix));
+  const keysB = Object.keys(vecB).filter((k) => k.startsWith(prefix));
+  if (keysA.length === 0 || keysB.length === 0) {
+    return { hasBoth: false, score: 0 };
+  }
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (const k of keysA) {
+    const va = vecA[k] || 0;
+    normA += va * va;
+    if (vecB[k]) {
+      dot += va * vecB[k];
+    }
+  }
+  for (const k of keysB) {
+    const vb = vecB[k] || 0;
+    normB += vb * vb;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return {
+    hasBoth: true,
+    score: denom > 0 ? Math.max(0, Math.min(1, dot / denom)) : 0,
+  };
+}
+
+export function computeTasteSimilarityPercent(
+  mine: UserTasteProfile,
+  theirs: UserTasteProfile
+): number {
+  const artists = bucketCosineSimilarity(mine.vectorHashes, theirs.vectorHashes, 'a_');
+  const tracks = bucketCosineSimilarity(mine.vectorHashes, theirs.vectorHashes, 't_');
+  const genres = bucketCosineSimilarity(mine.vectorHashes, theirs.vectorHashes, 'g_');
+
+  const weights: Array<{ active: boolean; w: number; score: number }> = [
+    { active: artists.hasBoth, w: 0.45, score: artists.score },
+    { active: tracks.hasBoth, w: 0.30, score: tracks.score },
+    { active: genres.hasBoth, w: 0.25, score: genres.score },
+  ];
+
+  let totalWeight = 0;
+  let weightedSum = 0;
+  for (const item of weights) {
+    if (item.active) {
+      totalWeight += item.w;
+      weightedSum += item.w * item.score;
+    }
+  }
+
+  if (totalWeight <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((weightedSum / totalWeight) * 100)));
 }
 

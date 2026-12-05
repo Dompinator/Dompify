@@ -1,13 +1,16 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Clock,
   Headphones,
+  Lock,
   Mic,
   Music,
   Play,
   Radio,
   Sparkles,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -18,18 +21,28 @@ import type {
   UserWrappedStats,
 } from '../types/rds';
 import { ChannelShieldCover, SongCoverArt } from './HexShieldArt';
+import { ProfileAvatarBubble } from './SidebarLayout';
+
+export type WrappedCompareResult =
+  | { status: 'ok'; matchPercent: number }
+  | { status: 'missing_self' }
+  | { status: 'missing_target' };
 
 interface WrappedModalProps {
   open: boolean;
   onClose: () => void;
   stats: UserWrappedStats;
   profile: UserProfile | null;
+  isSignedIn: boolean;
+  allUsers: UserProfile[];
   tracksById: Record<string, AudioTrack>;
   channels: RadioChannel[];
   podcasts: Podcast[];
   onPlaySong: (track: AudioTrack) => void;
   onTuneIn: (channel: RadioChannel) => void;
   onOpenPodcast: (podcast: Podcast) => void;
+  onOpenAuth: () => void;
+  onCompareTaste: (targetUser: UserProfile) => Promise<WrappedCompareResult>;
 }
 
 function formatListeningTime(totalSeconds: number): string {
@@ -42,18 +55,54 @@ function formatListeningTime(totalSeconds: number): string {
   return `${remSec}s`;
 }
 
+function getTasteMatchVerdict(pct: number): string {
+  if (pct >= 85) return 'Sonic Twins — Nearly identical music taste';
+  if (pct >= 60) return 'Strong Match — Heavy overlap in vibes & artists';
+  if (pct >= 35) return 'Balanced Mix — Shared favorites with fresh picks';
+  if (pct >= 15) return 'Different Lanes — Distinct palettes, a few overlaps';
+  return 'Opposite Worlds — Ready to trade recommendations';
+}
+
 export function WrappedModal({
   open,
   onClose,
   stats,
   profile,
+  isSignedIn,
+  allUsers,
   tracksById,
   channels,
   podcasts,
   onPlaySong,
   onTuneIn,
   onOpenPodcast,
+  onOpenAuth,
+  onCompareTaste,
 }: WrappedModalProps) {
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
+  const [compareBusy, setCompareBusy] = useState(false);
+  const [compareResult, setCompareResult] = useState<WrappedCompareResult | null>(null);
+  const [compareError, setCompareError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setCompareOpen(false);
+      setSelectedUser(null);
+      setCompareBusy(false);
+      setCompareResult(null);
+      setCompareError(null);
+    }
+  }, [open]);
+
+  const comparableUsers = useMemo(
+    () =>
+      allUsers.filter(
+        (u) => !u.isStarterDemo && (!profile || u.uid !== profile.uid)
+      ),
+    [allUsers, profile]
+  );
+
   const summary = useMemo(() => {
     const topArtists = Object.values(stats.artistsMap || {}).sort((a, b) => {
       if (b.plays !== a.plays) return b.plays - a.plays;
@@ -91,6 +140,23 @@ export function WrappedModal({
 
   if (!open) return null;
 
+  const handleSelectCompareUser = async (target: UserProfile) => {
+    setSelectedUser(target);
+    setCompareBusy(true);
+    setCompareError(null);
+    setCompareResult(null);
+    try {
+      const res = await onCompareTaste(target);
+      setCompareResult(res);
+    } catch (err) {
+      setCompareError(
+        err instanceof Error ? err.message : 'Unable to calculate taste match right now.'
+      );
+    } finally {
+      setCompareBusy(false);
+    }
+  };
+
   const resolvedTopTrack = summary.topTrack ? tracksById[summary.topTrack.id] : undefined;
   const resolvedTopChannel = summary.topChannel
     ? channels.find((c) => c.id === summary.topChannel!.id)
@@ -117,64 +183,230 @@ export function WrappedModal({
         </button>
 
         {/* Header */}
-        <div className="flex items-center gap-3.5 pr-8">
-          <div className="w-11 h-11 rounded-xl rds-emerald-material text-slate-950 flex items-center justify-center shrink-0">
-            <Sparkles className="w-5 h-5" />
+        <div className="flex flex-wrap items-center justify-between gap-3 pr-10">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl rds-emerald-material text-slate-950 flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-2xl font-bold text-white tracking-tight">
+                Dompify WRAPPED
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Personal listening recap for{' '}
+                <span className="text-emerald-300 font-semibold">
+                  {profile ? `@${profile.username}` : 'Guest Listener'}
+                </span>
+              </p>
+            </div>
           </div>
-          <div>
-            <h2 className="font-display text-2xl font-bold text-white tracking-tight">
-              Dompify WRAPPED
-            </h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Personal listening recap for{' '}
-              <span className="text-emerald-300 font-semibold">
-                {profile ? `@${profile.username}` : 'Guest Listener'}
-              </span>
-            </p>
-          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!isSignedIn) {
+                onClose();
+                onOpenAuth();
+                return;
+              }
+              setCompareOpen((o) => !o);
+            }}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition ${
+              compareOpen
+                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                : 'border-emerald-500/35 bg-[#0D1A15] text-emerald-200 hover:border-emerald-400'
+            }`}
+          >
+            {compareOpen ? (
+              <>
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to WRAPPED
+              </>
+            ) : (
+              <>
+                <Users className="w-3.5 h-3.5 text-emerald-300" />
+                WRAPPED-Compare
+              </>
+            )}
+          </button>
         </div>
 
-        {/* Overall Listening Totals */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-3.5">
-            <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-              <Clock className="w-3.5 h-3.5 text-emerald-400" />
-              Listening Time
+        {compareOpen ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-emerald-500/25 bg-[#08100D] p-3.5 flex items-start gap-2.5 text-xs text-slate-300">
+              <Lock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-white">Strict Taste Privacy:</span>{' '}
+                WRAPPED-Compare reveals only your overall compatibility{' '}
+                <span className="text-emerald-300 font-semibold">%</span>. You cannot see the
+                other user&apos;s top artists, songs, podcasts, radios, or listening stats.
+              </div>
             </div>
-            <div className="font-mono tabular-nums text-xl font-bold text-white mt-1">
-              {formatListeningTime(stats.totalSecondsListened)}
-            </div>
-          </div>
-          <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-3.5">
-            <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-              <Headphones className="w-3.5 h-3.5 text-emerald-400" />
-              Total Listens
-            </div>
-            <div className="font-mono tabular-nums text-xl font-bold text-emerald-300 mt-1">
-              {stats.totalListens.toLocaleString()}
-            </div>
-          </div>
-          <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-3.5">
-            <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-              <Music className="w-3.5 h-3.5 text-emerald-400" />
-              Song Plays
-            </div>
-            <div className="font-mono tabular-nums text-xl font-bold text-white mt-1">
-              {stats.songPlaysCount.toLocaleString()}
-            </div>
-          </div>
-          <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-3.5">
-            <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-              <Radio className="w-3.5 h-3.5 text-emerald-400" />
-              Radio &amp; Podcasts
-            </div>
-            <div className="font-mono tabular-nums text-xl font-bold text-white mt-1">
-              {(stats.radioTuneInsCount + stats.podcastPlaysCount).toLocaleString()}
-            </div>
-          </div>
-        </div>
 
-        {stats.totalListens === 0 ? (
+            {comparableUsers.length === 0 ? (
+              <div className="rounded-xl border border-emerald-500/15 bg-[#080E0C] p-8 text-center space-y-1.5">
+                <Users className="w-6 h-6 text-slate-500 mx-auto" />
+                <p className="text-sm font-medium text-white">
+                  No other Dompify members available to compare yet
+                </p>
+                <p className="text-xs text-slate-400">
+                  As soon as another listener joins Dompify, you can compare your music taste % here.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Choose a listener to compare tastes
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-52 overflow-y-auto pr-1">
+                  {comparableUsers.map((u) => {
+                    const active = selectedUser?.uid === u.uid;
+                    return (
+                      <button
+                        key={u.uid}
+                        type="button"
+                        disabled={compareBusy}
+                        onClick={() => void handleSelectCompareUser(u)}
+                        className={`flex items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border text-left transition cursor-pointer ${
+                          active
+                            ? 'border-emerald-400 bg-emerald-500/15'
+                            : 'border-emerald-500/20 bg-[#080E0C] hover:border-emerald-400/50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ProfileAvatarBubble
+                            photoURL={u.photoURL}
+                            username={u.username}
+                            sizeClass="w-8 h-8"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-white truncate">
+                              @{u.username}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              Tap to compare taste %
+                            </div>
+                          </div>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-md rds-emerald-material text-slate-950 font-semibold text-[11px] whitespace-nowrap shrink-0">
+                          Compare
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {selectedUser && (
+              <div className="rounded-xl border border-emerald-500/30 bg-[#070E0C] p-6 text-center space-y-4">
+                <div className="flex items-center justify-center gap-4">
+                  <div className="flex flex-col items-center gap-1.5 min-w-0">
+                    <ProfileAvatarBubble
+                      photoURL={profile?.photoURL}
+                      username={profile?.username || 'You'}
+                      sizeClass="w-11 h-11"
+                    />
+                    <span className="text-xs font-semibold text-emerald-300 truncate max-w-[110px]">
+                      @{profile?.username || 'You'}
+                    </span>
+                  </div>
+
+                  <span className="text-xs font-mono uppercase tracking-widest text-slate-500">
+                    vs
+                  </span>
+
+                  <div className="flex flex-col items-center gap-1.5 min-w-0">
+                    <ProfileAvatarBubble
+                      photoURL={selectedUser.photoURL}
+                      username={selectedUser.username}
+                      sizeClass="w-11 h-11"
+                    />
+                    <span className="text-xs font-semibold text-white truncate max-w-[110px]">
+                      @{selectedUser.username}
+                    </span>
+                  </div>
+                </div>
+
+                {compareBusy ? (
+                  <p className="text-xs text-emerald-300 font-mono">
+                    Calculating private taste overlap...
+                  </p>
+                ) : compareError ? (
+                  <p className="text-xs text-red-300">{compareError}</p>
+                ) : compareResult?.status === 'missing_self' ? (
+                  <p className="text-xs text-slate-300 max-w-md mx-auto">
+                    Stream a song, radio station, or podcast first so your own WRAPPED taste profile is ready to compare.
+                  </p>
+                ) : compareResult?.status === 'missing_target' ? (
+                  <p className="text-xs text-slate-300 max-w-md mx-auto">
+                    @{selectedUser.username} hasn&apos;t built enough WRAPPED listening activity yet. Try comparing again after they stream something!
+                  </p>
+                ) : compareResult?.status === 'ok' ? (
+                  <div className="space-y-3 max-w-md mx-auto">
+                    <div className="font-mono tabular-nums text-5xl font-bold text-emerald-300 tracking-tight">
+                      {compareResult.matchPercent}%
+                    </div>
+                    <div className="text-sm font-semibold text-white">
+                      {getTasteMatchVerdict(compareResult.matchPercent)}
+                    </div>
+                    <div className="h-2.5 rounded-full bg-[#10211B] overflow-hidden border border-emerald-500/20">
+                      <div
+                        className="h-full bg-gradient-to-r from-emerald-500 to-emerald-300 rounded-full transition-all duration-500"
+                        style={{ width: `${Math.max(4, compareResult.matchPercent)}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      All individual stats for @{selectedUser.username} stay completely private.
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* Overall Listening Totals */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-3.5">
+                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <Clock className="w-3.5 h-3.5 text-emerald-400" />
+                  Listening Time
+                </div>
+                <div className="font-mono tabular-nums text-xl font-bold text-white mt-1">
+                  {formatListeningTime(stats.totalSecondsListened)}
+                </div>
+              </div>
+              <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-3.5">
+                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <Headphones className="w-3.5 h-3.5 text-emerald-400" />
+                  Total Listens
+                </div>
+                <div className="font-mono tabular-nums text-xl font-bold text-emerald-300 mt-1">
+                  {stats.totalListens.toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-3.5">
+                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <Music className="w-3.5 h-3.5 text-emerald-400" />
+                  Song Plays
+                </div>
+                <div className="font-mono tabular-nums text-xl font-bold text-white mt-1">
+                  {stats.songPlaysCount.toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-3.5">
+                <div className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <Radio className="w-3.5 h-3.5 text-emerald-400" />
+                  Radio &amp; Podcasts
+                </div>
+                <div className="font-mono tabular-nums text-xl font-bold text-white mt-1">
+                  {(stats.radioTuneInsCount + stats.podcastPlaysCount).toLocaleString()}
+                </div>
+              </div>
+            </div>
+
+            {stats.totalListens === 0 ? (
           <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] p-8 text-center space-y-2">
             <Sparkles className="w-6 h-6 text-emerald-400 mx-auto" />
             <h3 className="font-display text-base font-bold text-white">
@@ -479,6 +711,8 @@ export function WrappedModal({
                 )}
               </div>
             </div>
+          </>
+        )}
           </>
         )}
       </div>

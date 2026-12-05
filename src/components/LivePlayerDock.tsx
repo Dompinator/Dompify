@@ -41,6 +41,7 @@ export interface ActivePlayback {
 interface LivePlayerDockProps {
   playback: ActivePlayback | null;
   isPlaying: boolean;
+  isLiveMicPaused?: boolean;
   onTogglePlayPause: () => void;
   onStop: () => void;
   onSkipIntro?: () => void;
@@ -53,6 +54,7 @@ interface LivePlayerDockProps {
 export function LivePlayerDock({
   playback,
   isPlaying,
+  isLiveMicPaused = false,
   onTogglePlayPause,
   onStop,
   onSkipIntro,
@@ -61,6 +63,7 @@ export function LivePlayerDock({
   onOpenTrackMenu,
   onActualDurationDetected,
 }: LivePlayerDockProps) {
+  const effectivePlaying = isPlaying && !isLiveMicPaused;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const latestOffsetRef = useRef<number>(0);
@@ -120,7 +123,7 @@ export function LivePlayerDock({
   // Advance timer for procedural synth tracks/episodes OR synth song requests when playing
   useEffect(() => {
     if (
-      !isPlaying ||
+      !effectivePlaying ||
       !playback ||
       (playback.mode !== 'track' && !playback.isPlayingRequest) ||
       playback.audioUrl ||
@@ -142,7 +145,7 @@ export function LivePlayerDock({
     }, 500);
     return () => window.clearInterval(id);
   }, [
-    isPlaying,
+    effectivePlaying,
     playback?.mode,
     playback?.isPlayingRequest,
     playback?.audioUrl,
@@ -221,7 +224,7 @@ export function LivePlayerDock({
         ) {
           audio.currentTime = liveOffset;
         }
-        if (isPlaying) {
+        if (effectivePlaying) {
           attemptAudioPlay(audio);
         } else {
           audio.pause();
@@ -244,7 +247,7 @@ export function LivePlayerDock({
         audio.pause();
         audio.removeAttribute('src');
       }
-      if (isPlaying) {
+      if (effectivePlaying) {
         synthPlayer.start(playback.synthPresetId, desiredOffset);
       } else {
         synthPlayer.stop();
@@ -260,12 +263,12 @@ export function LivePlayerDock({
     slotKey,
   ]);
 
-  // Play / Pause toggle reaction (resumes at exact live universal sync position for channels)
+  // Play / Pause / LIVE-Mic reaction (resumes at exact live universal sync position for channels)
   useEffect(() => {
     if (!playback || playback.isLoading) return;
     const audio = audioRef.current;
     if (playback.audioUrl && audio) {
-      if (isPlaying) {
+      if (effectivePlaying) {
         const liveOffset = latestOffsetRef.current;
         if (
           playback.mode === 'channel' &&
@@ -284,7 +287,7 @@ export function LivePlayerDock({
         setAutoplayBlocked(false);
       }
     } else if (playback.synthPresetId) {
-      if (isPlaying) {
+      if (effectivePlaying) {
         synthPlayer.start(
           playback.synthPresetId,
           playback.mode === 'track' || playback.isPlayingRequest ? trackPos : latestOffsetRef.current
@@ -293,9 +296,9 @@ export function LivePlayerDock({
         synthPlayer.stop();
       }
     }
-  }, [isPlaying]);
+  }, [effectivePlaying]);
 
-  // Keep native <audio> drift synced in 24/7 Universal Sync mode without interrupting Radio Intros or Song Requests
+  // Keep native <audio> drift synced in 24/7 Universal Sync mode without interrupting Radio Intros, Requests, or LIVE Mic
   useEffect(() => {
     if (
       playback?.mode === 'channel' &&
@@ -304,7 +307,7 @@ export function LivePlayerDock({
       playback.syncState &&
       playback.audioUrl &&
       audioRef.current &&
-      isPlaying
+      effectivePlaying
     ) {
       const audio = audioRef.current;
       const expected = playback.syncState.offsetSeconds;
@@ -325,12 +328,12 @@ export function LivePlayerDock({
     playback?.syncState?.offsetSeconds,
     playback?.isPlayingIntro,
     playback?.isPlayingRequest,
-    isPlaying,
+    effectivePlaying,
     autoplayBlocked,
   ]);
 
   // Real-time spectrum visualizer bar drawing
-  const activelyHearing = isPlaying && !autoplayBlocked && !playback?.isLoading;
+  const activelyHearing = effectivePlaying && !autoplayBlocked && !playback?.isLoading;
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -665,7 +668,9 @@ export function LivePlayerDock({
                   <span className="font-mono tabular-nums">{playback.channel.frequency}</span>
                   <span aria-hidden="true" className="hidden sm:inline">·</span>
                   <span className="hidden sm:inline font-mono tabular-nums">
-                    {isPlayingIntro
+                    {isLiveMicPaused
+                      ? 'LIVE Mic On Air · Track Paused'
+                      : isPlayingIntro
                       ? 'Joining 24/7 live broadcast next...'
                       : isPlayingRequest
                       ? `Song Request · by @${playback.requestByUsername || 'Listener'}`
