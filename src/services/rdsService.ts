@@ -47,6 +47,7 @@ import {
 } from '../lib/cooldowns';
 import { STARTER_CHANNELS } from '../lib/seedData';
 import {
+  createEmptyWrappedStats,
   getUtcDateKey,
   MIN_ALBUM_SONGS,
   normalizeAdBreakSeconds,
@@ -59,6 +60,7 @@ import {
   type AudioAd,
   type AudioTrack,
   type ChannelListener,
+  type ChannelSongRequest,
   type CoverType,
   type LiveChatMessage,
   type PatternBlock,
@@ -67,11 +69,19 @@ import {
   type Podcast,
   type PodcastEpisode,
   type RadioChannel,
+  type SongRequestStatus,
+  type SongRequestVote,
   type SongSourceMode,
+  type TopFanRecord,
   type TrackKind,
   type TrackVisibility,
   type UserProfile,
   type UserWarning,
+  type UserWrappedStats,
+  type WrappedArtistEntry,
+  type WrappedChannelEntry,
+  type WrappedPodcastEntry,
+  type WrappedTrackEntry,
 } from '../types/rds';
 
 function tsToMs(val: unknown): number {
@@ -932,14 +942,25 @@ export async function deleteRadioChannel(
           where('ownerId', '==', channel.ownerId)
         );
 
-    const [playlistSnap, listenersSnap, ownerSnap, rawTracksSnap, introChunksSnap] =
-      await Promise.all([
-        getDocs(playlistQuery),
-        getDocs(listenersQuery),
-        getDoc(doc(db, 'users', channel.ownerId)),
-        getDocs(tracksQuery),
-        getDocs(introChunksQuery),
-      ]);
+    const [
+      playlistSnap,
+      listenersSnap,
+      ownerSnap,
+      rawTracksSnap,
+      introChunksSnap,
+      songReqSnap,
+      songVoteSnap,
+      msgsSnap,
+    ] = await Promise.all([
+      getDocs(playlistQuery),
+      getDocs(listenersQuery),
+      getDoc(doc(db, 'users', channel.ownerId)),
+      getDocs(tracksQuery),
+      getDocs(introChunksQuery),
+      getDocs(collection(db, 'channels', channel.id, 'songRequests')).catch(() => null),
+      getDocs(collection(db, 'channels', channel.id, 'songRequestVotes')).catch(() => null),
+      getDocs(collection(db, 'channels', channel.id, 'messages')).catch(() => null),
+    ]);
 
     const channelTracksDocs = rawTracksSnap.docs.filter(
       (tDoc) => tDoc.data().channelId === channel.id
@@ -952,6 +973,9 @@ export async function deleteRadioChannel(
     for (const item of playlistSnap.docs) subRefs.push(item.ref);
     for (const listener of listenersSnap.docs) subRefs.push(listener.ref);
     for (const ic of introChunksSnap.docs) subRefs.push(ic.ref);
+    songReqSnap?.docs.forEach((d) => subRefs.push(d.ref));
+    songVoteSnap?.docs.forEach((d) => subRefs.push(d.ref));
+    msgsSnap?.docs.forEach((d) => subRefs.push(d.ref));
 
     const deletedTrackIds: string[] = [];
     for (const tDoc of channelTracksDocs) {
@@ -1370,8 +1394,56 @@ export async function removePlaylistItemFromChannel(
   }
 }
 
+async function recordTopFanListen(
+  creatorId: string,
+  category: 'song' | 'radio' | 'podcast',
+  actorProfile?: UserProfile | null
+): Promise<void> {
+  const fan = auth.currentUser;
+  if (!fan || !creatorId || fan.uid === creatorId) return;
+  try {
+    const ref = doc(db, 'users', creatorId, 'topFans', fan.uid);
+    const snap = await getDoc(ref);
+    const fanUsername =
+      (actorProfile?.username || fan.displayName || fan.email?.split('@')[0] || 'Listener')
+        .trim()
+        .slice(0, 80) || 'Listener';
+    const fanPhotoURL = actorProfile?.photoURL
+      ? actorProfile.photoURL.slice(0, 149000)
+      : undefined;
+
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        fanId: fan.uid,
+        creatorId,
+        fanUsername,
+        ...(fanPhotoURL ? { fanPhotoURL } : {}),
+        listenCount: 1,
+        songStreams: category === 'song' ? 1 : 0,
+        radioPlays: category === 'radio' ? 1 : 0,
+        podcastPlays: category === 'podcast' ? 1 : 0,
+        lastListenedAt: serverTimestamp(),
+      });
+    } else {
+      const prev = snap.data();
+      await updateDoc(ref, {
+        fanUsername,
+        ...(fanPhotoURL ? { fanPhotoURL } : {}),
+        listenCount: Math.max(1, Number(prev.listenCount || 0) + 1),
+        songStreams: Number(prev.songStreams || 0) + (category === 'song' ? 1 : 0),
+        radioPlays: Number(prev.radioPlays || 0) + (category === 'radio' ? 1 : 0),
+        podcastPlays: Number(prev.podcastPlays || 0) + (category === 'podcast' ? 1 : 0),
+        lastListenedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-fatal Top Fan tracking
+  }
+}
+
 export async function recordChannelPlayWithCooldown(
-  channel: RadioChannel
+  channel: RadioChannel,
+  actorProfile?: UserProfile | null
 ): Promise<{ counted: boolean; isSelfOwned?: boolean; cooldownRemainingMs: number }> {
   if (auth.currentUser && auth.currentUser.uid === channel.ownerId) {
     return { counted: false, isSelfOwned: true, cooldownRemainingMs: 0 };
@@ -1393,6 +1465,7 @@ export async function recordChannelPlayWithCooldown(
         totalPlays: increment(1),
         updatedAt: serverTimestamp(),
       });
+      await recordTopFanListen(channel.ownerId, 'radio', actorProfile);
     } catch {
       // Non-fatal counter update
     }
@@ -1402,7 +1475,8 @@ export async function recordChannelPlayWithCooldown(
 
 export async function recordPodcastEpisodePlayWithCooldown(
   podcast: Podcast,
-  episode: PodcastEpisode
+  episode: PodcastEpisode,
+  actorProfile?: UserProfile | null
 ): Promise<{ counted: boolean; isSelfOwned?: boolean; cooldownRemainingMs: number }> {
   if (auth.currentUser && auth.currentUser.uid === episode.ownerId) {
     return { counted: false, isSelfOwned: true, cooldownRemainingMs: 0 };
@@ -1435,6 +1509,7 @@ export async function recordPodcastEpisodePlayWithCooldown(
         totalPlays: increment(1),
         updatedAt: serverTimestamp(),
       });
+      await recordTopFanListen(episode.ownerId, 'podcast', actorProfile);
     } catch {
       // Non-fatal counter update
     }
@@ -1443,7 +1518,8 @@ export async function recordPodcastEpisodePlayWithCooldown(
 }
 
 export async function recordTrackStreamWithCooldown(
-  track: AudioTrack
+  track: AudioTrack,
+  actorProfile?: UserProfile | null
 ): Promise<{ counted: boolean; isSelfOwned?: boolean; cooldownRemainingMs: number }> {
   if (auth.currentUser && auth.currentUser.uid === track.ownerId) {
     return { counted: false, isSelfOwned: true, cooldownRemainingMs: 0 };
@@ -1472,6 +1548,7 @@ export async function recordTrackStreamWithCooldown(
         totalStreams: increment(1),
         updatedAt: serverTimestamp(),
       });
+      await recordTopFanListen(track.ownerId, 'song', actorProfile);
     } catch {
       // Non-fatal counter update
     }
@@ -3035,27 +3112,44 @@ export async function clearExpiredBan(uid: string): Promise<void> {
 export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise<void> {
   const path = `users/${targetUser.uid}`;
   try {
-    const [channelsSnap, tracksSnap, adsSnap, albumsSnap, favsSnap, warnsSnap] = await Promise.all([
+    const [
+      channelsSnap,
+      tracksSnap,
+      adsSnap,
+      albumsSnap,
+      favsSnap,
+      warnsSnap,
+      topFansSnap,
+      wrappedSnap,
+    ] = await Promise.all([
       getDocs(query(collection(db, 'channels'), where('ownerId', '==', targetUser.uid))),
       getDocs(query(collection(db, 'tracks'), where('ownerId', '==', targetUser.uid))),
       getDocs(query(collection(db, 'ads'), where('ownerId', '==', targetUser.uid))),
       getDocs(query(collection(db, 'albums'), where('ownerId', '==', targetUser.uid))),
       getDocs(collection(db, 'users', targetUser.uid, 'favorites')),
       getDocs(collection(db, 'users', targetUser.uid, 'warnings')),
+      getDocs(collection(db, 'users', targetUser.uid, 'topFans')).catch(() => null),
+      getDocs(collection(db, 'users', targetUser.uid, 'wrapped')).catch(() => null),
     ]);
 
     const refsToDelete: DocumentReference[] = [];
     const deletedAudioIds: string[] = [];
 
     for (const chDoc of channelsSnap.docs) {
-      const [plSnap, lsSnap, icSnap] = await Promise.all([
+      const [plSnap, lsSnap, icSnap, srSnap, svSnap, msgSnap] = await Promise.all([
         getDocs(collection(db, 'channels', chDoc.id, 'playlistItems')),
         getDocs(collection(db, 'channels', chDoc.id, 'listeners')),
         getDocs(collection(db, 'channels', chDoc.id, 'introChunks')),
+        getDocs(collection(db, 'channels', chDoc.id, 'songRequests')).catch(() => null),
+        getDocs(collection(db, 'channels', chDoc.id, 'songRequestVotes')).catch(() => null),
+        getDocs(collection(db, 'channels', chDoc.id, 'messages')).catch(() => null),
       ]);
       plSnap.docs.forEach((d) => refsToDelete.push(d.ref));
       lsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
       icSnap.docs.forEach((d) => refsToDelete.push(d.ref));
+      srSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
+      svSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
+      msgSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
       if (chDoc.data().introId) {
         deletedAudioIds.push(String(chDoc.data().introId));
       }
@@ -3085,6 +3179,8 @@ export async function permanentlyRemoveAccount(targetUser: UserProfile): Promise
     albumsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
     favsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
     warnsSnap.docs.forEach((d) => refsToDelete.push(d.ref));
+    topFansSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
+    wrappedSnap?.docs.forEach((d) => refsToDelete.push(d.ref));
 
     if (targetUser.username) {
       const unameSnap = await getDoc(doc(db, 'usernames', targetUser.username.toLowerCase()));
@@ -3311,3 +3407,653 @@ export async function ensureGlobalStatsResetOnce(
   })();
   return activeStatsResetPromise;
 }
+
+// ---------- Radio Channel Song Requests (+ button in LIVE Chat & Upvote/Downvote) ----------
+
+export function subscribeChannelSongRequests(
+  channelId: string,
+  channelIsPublic: boolean,
+  ownerId: string,
+  isDompinator: boolean,
+  onData: (requests: ChannelSongRequest[]) => void
+): Unsubscribe {
+  const path = `channels/${channelId}/songRequests`;
+  const q =
+    isDompinator || (auth.currentUser && auth.currentUser.uid === ownerId)
+      ? collection(db, 'channels', channelId, 'songRequests')
+      : channelIsPublic
+      ? query(
+          collection(db, 'channels', channelId, 'songRequests'),
+          where('channelIsPublic', '==', true)
+        )
+      : query(
+          collection(db, 'channels', channelId, 'songRequests'),
+          where('requesterId', '==', auth.currentUser?.uid || 'none')
+        );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: ChannelSongRequest[] = snap.docs
+        .map((d) => {
+          const raw = d.data();
+          return {
+            id: d.id,
+            channelId: String(raw.channelId || channelId),
+            channelIsPublic: Boolean(raw.channelIsPublic),
+            ownerId: String(raw.ownerId || ownerId),
+            requesterId: String(raw.requesterId || ''),
+            requesterName: String(raw.requesterName || 'Listener'),
+            requesterPhotoURL: raw.requesterPhotoURL
+              ? String(raw.requesterPhotoURL)
+              : undefined,
+            trackId: String(raw.trackId || ''),
+            trackTitle: String(raw.trackTitle || 'Requested Track'),
+            trackArtist: String(raw.trackArtist || 'Artist'),
+            trackDurationSeconds: Math.max(1, Number(raw.trackDurationSeconds || 120)),
+            trackCoverURL: raw.trackCoverURL ? String(raw.trackCoverURL) : undefined,
+            afterSlotIndex: Math.max(0, Math.floor(Number(raw.afterSlotIndex || 0))),
+            status: (raw.status as SongRequestStatus) || 'pending',
+            createdAtMs: tsToMs(raw.createdAt),
+            updatedAtMs: tsToMs(raw.updatedAt),
+          };
+        })
+        .sort((a, b) => a.createdAtMs - b.createdAtMs);
+      onData(list);
+    },
+    (error) => {
+      console.warn(`Song requests subscription warning on ${path}:`, error);
+    }
+  );
+}
+
+export function subscribeChannelSongRequestVotes(
+  channelId: string,
+  channelIsPublic: boolean,
+  ownerId: string,
+  isDompinator: boolean,
+  onData: (votes: SongRequestVote[]) => void
+): Unsubscribe {
+  const path = `channels/${channelId}/songRequestVotes`;
+  const q =
+    isDompinator || (auth.currentUser && auth.currentUser.uid === ownerId)
+      ? collection(db, 'channels', channelId, 'songRequestVotes')
+      : channelIsPublic
+      ? query(
+          collection(db, 'channels', channelId, 'songRequestVotes'),
+          where('channelIsPublic', '==', true)
+        )
+      : query(
+          collection(db, 'channels', channelId, 'songRequestVotes'),
+          where('voterId', '==', auth.currentUser?.uid || 'none')
+        );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SongRequestVote[] = snap.docs.map((d) => {
+        const raw = d.data();
+        return {
+          id: d.id,
+          channelId: String(raw.channelId || channelId),
+          channelIsPublic: Boolean(raw.channelIsPublic),
+          ownerId: String(raw.ownerId || ownerId),
+          requestId: String(raw.requestId || ''),
+          voterId: String(raw.voterId || ''),
+          vote: raw.vote === 'down' ? 'down' : 'up',
+          updatedAtMs: tsToMs(raw.updatedAt),
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      console.warn(`Song request votes subscription warning on ${path}:`, error);
+    }
+  );
+}
+
+export async function submitChannelSongRequest(
+  channel: RadioChannel,
+  user: User,
+  profile: UserProfile,
+  track: AudioTrack,
+  afterSlotIndex: number
+): Promise<ChannelSongRequest> {
+  const requestId = makeId('req');
+  const path = `channels/${channel.id}/songRequests/${requestId}`;
+  const cleanTitle = track.title.trim().slice(0, 100) || 'Untitled Song';
+  const cleanArtist = track.artistOrHost.trim().slice(0, 80) || track.ownerName.slice(0, 80) || 'Artist';
+  const durationSec = Math.max(1, Number(track.durationSeconds || 120));
+  const safeSlotIdx = Math.max(0, Math.floor(afterSlotIndex));
+
+  try {
+    await setDoc(doc(db, 'channels', channel.id, 'songRequests', requestId), {
+      id: requestId,
+      channelId: channel.id,
+      channelIsPublic: channel.isPublic,
+      ownerId: channel.ownerId,
+      requesterId: user.uid,
+      requesterName: profile.username.slice(0, 80),
+      ...(profile.photoURL ? { requesterPhotoURL: profile.photoURL.slice(0, 149000) } : {}),
+      trackId: track.id,
+      trackTitle: cleanTitle,
+      trackArtist: cleanArtist,
+      trackDurationSeconds: durationSec,
+      ...(track.coverImageURL ? { trackCoverURL: track.coverImageURL.slice(0, 149000) } : {}),
+      afterSlotIndex: safeSlotIdx,
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      id: requestId,
+      channelId: channel.id,
+      channelIsPublic: channel.isPublic,
+      ownerId: channel.ownerId,
+      requesterId: user.uid,
+      requesterName: profile.username,
+      requesterPhotoURL: profile.photoURL,
+      trackId: track.id,
+      trackTitle: cleanTitle,
+      trackArtist: cleanArtist,
+      trackDurationSeconds: durationSec,
+      trackCoverURL: track.coverImageURL,
+      afterSlotIndex: safeSlotIdx,
+      status: 'pending',
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function voteOnSongRequest(
+  channel: RadioChannel,
+  requestId: string,
+  user: User,
+  vote: 'up' | 'down',
+  existingVote?: SongRequestVote | null
+): Promise<void> {
+  const voteId = `${requestId}_${user.uid}`;
+  const path = `channels/${channel.id}/songRequestVotes/${voteId}`;
+  const ref = doc(db, 'channels', channel.id, 'songRequestVotes', voteId);
+  try {
+    if (existingVote && existingVote.vote === vote) {
+      await deleteDoc(ref);
+      return;
+    }
+    await setDoc(ref, {
+      id: voteId,
+      channelId: channel.id,
+      channelIsPublic: channel.isPublic,
+      ownerId: channel.ownerId,
+      requestId,
+      voterId: user.uid,
+      vote,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function updateSongRequestStatus(
+  channelId: string,
+  requestId: string,
+  status: SongRequestStatus
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'channels', channelId, 'songRequests', requestId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal state transition
+  }
+}
+
+// ---------- Private Creator Top Fans (ONLY the account owner can list & view) ----------
+
+export function subscribeMyTopFans(
+  uid: string,
+  onData: (fans: TopFanRecord[]) => void
+): Unsubscribe {
+  const path = `users/${uid}/topFans`;
+  const q = query(collection(db, 'users', uid, 'topFans'), where('creatorId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: TopFanRecord[] = snap.docs
+        .map((d) => {
+          const raw = d.data();
+          return {
+            fanId: d.id,
+            creatorId: String(raw.creatorId || uid),
+            fanUsername: String(raw.fanUsername || 'Listener'),
+            fanPhotoURL: raw.fanPhotoURL ? String(raw.fanPhotoURL) : undefined,
+            listenCount: Number(raw.listenCount || 0),
+            songStreams: Number(raw.songStreams || 0),
+            radioPlays: Number(raw.radioPlays || 0),
+            podcastPlays: Number(raw.podcastPlays || 0),
+            lastListenedAtMs: tsToMs(raw.lastListenedAt),
+          };
+        })
+        .sort((a, b) => {
+          if (b.listenCount !== a.listenCount) return b.listenCount - a.listenCount;
+          if (b.songStreams !== a.songStreams) return b.songStreams - a.songStreams;
+          return b.lastListenedAtMs - a.lastListenedAtMs;
+        });
+      onData(list);
+    },
+    (error) => {
+      console.warn(`Top Fans subscription warning on ${path}:`, error);
+    }
+  );
+}
+
+// ---------- Dompify WRAPPED Personal Listening Analytics ----------
+
+const LOCAL_WRAPPED_PREFIX = 'rds_wrapped_v1_';
+
+function pruneWrappedRecordMap<T extends { plays: number; seconds: number }>(
+  map: Record<string, T>,
+  maxEntries: number
+): Record<string, T> {
+  const entries = Object.entries(map);
+  if (entries.length <= maxEntries) return map;
+  entries.sort((a, b) => {
+    if (b[1].plays !== a[1].plays) return b[1].plays - a[1].plays;
+    return b[1].seconds - a[1].seconds;
+  });
+  return Object.fromEntries(entries.slice(0, maxEntries));
+}
+
+function pruneGenresMap(
+  map: Record<string, number>,
+  maxEntries: number
+): Record<string, number> {
+  const entries = Object.entries(map);
+  if (entries.length <= maxEntries) return map;
+  entries.sort((a, b) => b[1] - a[1]);
+  return Object.fromEntries(entries.slice(0, maxEntries));
+}
+
+export function sanitizeWrappedStatsForStorage(
+  stats: UserWrappedStats,
+  userId: string
+): UserWrappedStats {
+  const artistsMap: Record<string, WrappedArtistEntry> = {};
+  for (const [k, v] of Object.entries(stats.artistsMap || {})) {
+    if (!v || !v.name) continue;
+    artistsMap[k.slice(0, 64)] = {
+      name: String(v.name).slice(0, 80),
+      plays: Math.max(0, Math.floor(Number(v.plays || 0))),
+      seconds: Math.max(0, Math.floor(Number(v.seconds || 0))),
+    };
+  }
+
+  const tracksMap: Record<string, WrappedTrackEntry> = {};
+  for (const [k, v] of Object.entries(stats.tracksMap || {})) {
+    if (!v || !v.title) continue;
+    tracksMap[k.slice(0, 128)] = {
+      id: String(v.id || k).slice(0, 128),
+      title: String(v.title).slice(0, 100),
+      artist: String(v.artist || 'Artist').slice(0, 80),
+      plays: Math.max(0, Math.floor(Number(v.plays || 0))),
+      seconds: Math.max(0, Math.floor(Number(v.seconds || 0))),
+    };
+  }
+
+  const channelsMap: Record<string, WrappedChannelEntry> = {};
+  for (const [k, v] of Object.entries(stats.channelsMap || {})) {
+    if (!v || !v.name) continue;
+    channelsMap[k.slice(0, 128)] = {
+      id: String(v.id || k).slice(0, 128),
+      name: String(v.name).slice(0, 64),
+      genre: String(v.genre || 'Electronic').slice(0, 40),
+      plays: Math.max(0, Math.floor(Number(v.plays || 0))),
+      seconds: Math.max(0, Math.floor(Number(v.seconds || 0))),
+    };
+  }
+
+  const podcastsMap: Record<string, WrappedPodcastEntry> = {};
+  for (const [k, v] of Object.entries(stats.podcastsMap || {})) {
+    if (!v || !v.title) continue;
+    podcastsMap[k.slice(0, 128)] = {
+      id: String(v.id || k).slice(0, 128),
+      title: String(v.title).slice(0, 100),
+      ownerName: String(v.ownerName || 'Host').slice(0, 80),
+      category: String(v.category || 'Podcast').slice(0, 60),
+      plays: Math.max(0, Math.floor(Number(v.plays || 0))),
+      seconds: Math.max(0, Math.floor(Number(v.seconds || 0))),
+    };
+  }
+
+  const genresMap: Record<string, number> = {};
+  for (const [k, v] of Object.entries(stats.genresMap || {})) {
+    const num = Math.max(0, Math.floor(Number(v || 0)));
+    if (k && num > 0) {
+      genresMap[k.slice(0, 40)] = num;
+    }
+  }
+
+  return {
+    userId,
+    totalListens: Math.max(0, Math.floor(Number(stats.totalListens || 0))),
+    totalSecondsListened: Math.max(0, Math.floor(Number(stats.totalSecondsListened || 0))),
+    songPlaysCount: Math.max(0, Math.floor(Number(stats.songPlaysCount || 0))),
+    radioTuneInsCount: Math.max(0, Math.floor(Number(stats.radioTuneInsCount || 0))),
+    podcastPlaysCount: Math.max(0, Math.floor(Number(stats.podcastPlaysCount || 0))),
+    artistsMap: pruneWrappedRecordMap(artistsMap, 25),
+    tracksMap: pruneWrappedRecordMap(tracksMap, 25),
+    channelsMap: pruneWrappedRecordMap(channelsMap, 18),
+    podcastsMap: pruneWrappedRecordMap(podcastsMap, 18),
+    genresMap: pruneGenresMap(genresMap, 14),
+    updatedAtMs: stats.updatedAtMs || Date.now(),
+  };
+}
+
+export function loadLocalWrappedStats(userId = 'guest'): UserWrappedStats {
+  try {
+    const raw = localStorage.getItem(`${LOCAL_WRAPPED_PREFIX}${userId}`);
+    if (!raw) return createEmptyWrappedStats(userId);
+    const parsed = JSON.parse(raw) as Partial<UserWrappedStats>;
+    return sanitizeWrappedStatsForStorage(
+      { ...createEmptyWrappedStats(userId), ...parsed },
+      userId
+    );
+  } catch {
+    return createEmptyWrappedStats(userId);
+  }
+}
+
+export function saveLocalWrappedStats(userId: string, stats: UserWrappedStats): void {
+  try {
+    localStorage.setItem(
+      `${LOCAL_WRAPPED_PREFIX}${userId}`,
+      JSON.stringify(sanitizeWrappedStatsForStorage(stats, userId))
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function mergeWrappedStats(a: UserWrappedStats, b: UserWrappedStats): UserWrappedStats {
+  return (b.totalListens > a.totalListens ||
+    b.totalSecondsListened > a.totalSecondsListened ||
+    b.updatedAtMs > a.updatedAtMs)
+    ? b
+    : a;
+}
+
+export function subscribeMyWrappedStats(
+  uid: string,
+  onData: (stats: UserWrappedStats) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'users', uid, 'wrapped', 'summary'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(loadLocalWrappedStats(uid));
+        return;
+      }
+      const raw = snap.data();
+      const cloud = sanitizeWrappedStatsForStorage(
+        {
+          userId: uid,
+          totalListens: Number(raw.totalListens || 0),
+          totalSecondsListened: Number(raw.totalSecondsListened || 0),
+          songPlaysCount: Number(raw.songPlaysCount || 0),
+          radioTuneInsCount: Number(raw.radioTuneInsCount || 0),
+          podcastPlaysCount: Number(raw.podcastPlaysCount || 0),
+          artistsMap: (raw.artistsMap as UserWrappedStats['artistsMap']) || {},
+          tracksMap: (raw.tracksMap as UserWrappedStats['tracksMap']) || {},
+          channelsMap: (raw.channelsMap as UserWrappedStats['channelsMap']) || {},
+          podcastsMap: (raw.podcastsMap as UserWrappedStats['podcastsMap']) || {},
+          genresMap: (raw.genresMap as Record<string, number>) || {},
+          updatedAtMs: tsToMs(raw.updatedAt),
+        },
+        uid
+      );
+      const local = loadLocalWrappedStats(uid);
+      const merged = mergeWrappedStats(local, cloud);
+      saveLocalWrappedStats(uid, merged);
+      onData(merged);
+    },
+    (error) => {
+      console.warn('Wrapped subscription warning:', error);
+    }
+  );
+}
+
+export async function saveWrappedStatsToFirestore(
+  uid: string,
+  stats: UserWrappedStats
+): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return;
+  const clean = sanitizeWrappedStatsForStorage(stats, uid);
+  try {
+    await setDoc(doc(db, 'users', uid, 'wrapped', 'summary'), {
+      userId: clean.userId,
+      totalListens: clean.totalListens,
+      totalSecondsListened: clean.totalSecondsListened,
+      songPlaysCount: clean.songPlaysCount,
+      radioTuneInsCount: clean.radioTuneInsCount,
+      podcastPlaysCount: clean.podcastPlaysCount,
+      artistsMap: clean.artistsMap,
+      tracksMap: clean.tracksMap,
+      channelsMap: clean.channelsMap,
+      podcastsMap: clean.podcastsMap,
+      genresMap: clean.genresMap,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal wrapped persistence
+  }
+}
+
+export function applySongPlayToWrapped(
+  prev: UserWrappedStats,
+  track: AudioTrack,
+  genreHint?: string
+): UserWrappedStats {
+  const artistName = (track.artistOrHost || track.ownerName || 'Artist').trim().slice(0, 80);
+  const artistKey = artistName.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 64) || 'artist';
+  const prevArtist = prev.artistsMap[artistKey] || { name: artistName, plays: 0, seconds: 0 };
+  const prevTrack = prev.tracksMap[track.id] || {
+    id: track.id,
+    title: track.title.slice(0, 100),
+    artist: artistName,
+    plays: 0,
+    seconds: 0,
+  };
+  const genresNext = { ...prev.genresMap };
+  if (genreHint) {
+    const g = genreHint.slice(0, 40);
+    genresNext[g] = (genresNext[g] || 0) + 1;
+  }
+  return sanitizeWrappedStatsForStorage(
+    {
+      ...prev,
+      totalListens: prev.totalListens + 1,
+      songPlaysCount: prev.songPlaysCount + 1,
+      artistsMap: {
+        ...prev.artistsMap,
+        [artistKey]: { ...prevArtist, name: artistName, plays: prevArtist.plays + 1 },
+      },
+      tracksMap: {
+        ...prev.tracksMap,
+        [track.id]: {
+          ...prevTrack,
+          title: track.title.slice(0, 100),
+          artist: artistName,
+          plays: prevTrack.plays + 1,
+        },
+      },
+      genresMap: genresNext,
+      updatedAtMs: Date.now(),
+    },
+    prev.userId
+  );
+}
+
+export function applyRadioTuneInToWrapped(
+  prev: UserWrappedStats,
+  channel: RadioChannel
+): UserWrappedStats {
+  const prevCh = prev.channelsMap[channel.id] || {
+    id: channel.id,
+    name: channel.name.slice(0, 64),
+    genre: (channel.genre || 'Electronic').slice(0, 40),
+    plays: 0,
+    seconds: 0,
+  };
+  const g = (channel.genre || 'Electronic').slice(0, 40);
+  return sanitizeWrappedStatsForStorage(
+    {
+      ...prev,
+      totalListens: prev.totalListens + 1,
+      radioTuneInsCount: prev.radioTuneInsCount + 1,
+      channelsMap: {
+        ...prev.channelsMap,
+        [channel.id]: {
+          ...prevCh,
+          name: channel.name.slice(0, 64),
+          genre: g,
+          plays: prevCh.plays + 1,
+        },
+      },
+      genresMap: {
+        ...prev.genresMap,
+        [g]: (prev.genresMap[g] || 0) + 1,
+      },
+      updatedAtMs: Date.now(),
+    },
+    prev.userId
+  );
+}
+
+export function applyPodcastPlayToWrapped(
+  prev: UserWrappedStats,
+  podcast: Podcast
+): UserWrappedStats {
+  const prevPod = prev.podcastsMap[podcast.id] || {
+    id: podcast.id,
+    title: podcast.title.slice(0, 100),
+    ownerName: podcast.ownerName.slice(0, 80),
+    category: (podcast.category || 'Podcast').slice(0, 60),
+    plays: 0,
+    seconds: 0,
+  };
+  const hostName = (podcast.ownerName || 'Host').trim().slice(0, 80);
+  const hostKey = hostName.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 64) || 'host';
+  const prevHost = prev.artistsMap[hostKey] || { name: hostName, plays: 0, seconds: 0 };
+  const cat = (podcast.category || 'Podcast').slice(0, 40);
+  return sanitizeWrappedStatsForStorage(
+    {
+      ...prev,
+      totalListens: prev.totalListens + 1,
+      podcastPlaysCount: prev.podcastPlaysCount + 1,
+      podcastsMap: {
+        ...prev.podcastsMap,
+        [podcast.id]: {
+          ...prevPod,
+          title: podcast.title.slice(0, 100),
+          ownerName: hostName,
+          category: cat,
+          plays: prevPod.plays + 1,
+        },
+      },
+      artistsMap: {
+        ...prev.artistsMap,
+        [hostKey]: { ...prevHost, name: hostName, plays: prevHost.plays + 1 },
+      },
+      genresMap: {
+        ...prev.genresMap,
+        [cat]: (prev.genresMap[cat] || 0) + 1,
+      },
+      updatedAtMs: Date.now(),
+    },
+    prev.userId
+  );
+}
+
+export function applyListeningSecondsToWrapped(
+  prev: UserWrappedStats,
+  secondsDelta: number,
+  context: {
+    track?: AudioTrack;
+    channel?: RadioChannel;
+    podcast?: Podcast;
+  }
+): UserWrappedStats {
+  const add = Math.max(0, Math.floor(secondsDelta));
+  if (add <= 0) return prev;
+  const next: UserWrappedStats = {
+    ...prev,
+    totalSecondsListened: prev.totalSecondsListened + add,
+    artistsMap: { ...prev.artistsMap },
+    tracksMap: { ...prev.tracksMap },
+    channelsMap: { ...prev.channelsMap },
+    podcastsMap: { ...prev.podcastsMap },
+    updatedAtMs: Date.now(),
+  };
+
+  if (context.track && context.track.channelId !== 'ads' && context.track.channelId !== 'podcast') {
+    const t = context.track;
+    const artistName = (t.artistOrHost || t.ownerName || 'Artist').trim().slice(0, 80);
+    const artistKey =
+      artistName.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 64) || 'artist';
+    const existingArtist = next.artistsMap[artistKey] || { name: artistName, plays: 1, seconds: 0 };
+    next.artistsMap[artistKey] = {
+      ...existingArtist,
+      seconds: existingArtist.seconds + add,
+    };
+    const existingTrack = next.tracksMap[t.id] || {
+      id: t.id,
+      title: t.title.slice(0, 100),
+      artist: artistName,
+      plays: 1,
+      seconds: 0,
+    };
+    next.tracksMap[t.id] = {
+      ...existingTrack,
+      seconds: existingTrack.seconds + add,
+    };
+  }
+
+  if (context.channel) {
+    const ch = context.channel;
+    const existingCh = next.channelsMap[ch.id] || {
+      id: ch.id,
+      name: ch.name.slice(0, 64),
+      genre: (ch.genre || 'Electronic').slice(0, 40),
+      plays: 1,
+      seconds: 0,
+    };
+    next.channelsMap[ch.id] = {
+      ...existingCh,
+      seconds: existingCh.seconds + add,
+    };
+  }
+
+  if (context.podcast) {
+    const pod = context.podcast;
+    const existingPod = next.podcastsMap[pod.id] || {
+      id: pod.id,
+      title: pod.title.slice(0, 100),
+      ownerName: pod.ownerName.slice(0, 80),
+      category: (pod.category || 'Podcast').slice(0, 60),
+      plays: 1,
+      seconds: 0,
+    };
+    next.podcastsMap[pod.id] = {
+      ...existingPod,
+      seconds: existingPod.seconds + add,
+    };
+  }
+
+  return sanitizeWrappedStatsForStorage(next, prev.userId);
+}
+

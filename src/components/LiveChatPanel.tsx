@@ -1,15 +1,29 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
   Headphones,
   MessageSquare,
+  Plus,
+  Search,
   Send,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
+  X,
 } from 'lucide-react';
 import { getSharedAudioFrequencyData } from '../lib/audioUnlock';
+import { formatDuration } from '../lib/cooldowns';
 import { synthPlayer } from '../lib/synthEngine';
-import type { LiveChatMessage, RadioChannel, UserProfile } from '../types/rds';
+import type {
+  AudioTrack,
+  ChannelSongRequest,
+  LiveChatMessage,
+  RadioChannel,
+  SongRequestVote,
+  UserProfile,
+} from '../types/rds';
+import { SongCoverArt } from './HexShieldArt';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 interface LiveChatPanelProps {
@@ -18,13 +32,23 @@ interface LiveChatPanelProps {
   trueListenerCount: number;
   isAudioPlaying: boolean;
   isPlayingIntro?: boolean;
+  isPlayingRequest?: boolean;
   isSignedIn: boolean;
   currentUserId: string | null;
   profile: UserProfile | null;
   viewerIsDompinator: boolean;
   isCurrentUserBanned: boolean;
+  searchableSongs: AudioTrack[];
+  songRequests: ChannelSongRequest[];
+  songRequestVotes: SongRequestVote[];
   onSendMessage: (text: string) => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
+  onSubmitSongRequest: (track: AudioTrack) => Promise<void>;
+  onVoteSongRequest: (
+    request: ChannelSongRequest,
+    vote: 'up' | 'down',
+    existingVote?: SongRequestVote | null
+  ) => Promise<void>;
   onOpenAuth: () => void;
   onOpenUserProfileByUid?: (uid: string) => void;
 }
@@ -46,13 +70,19 @@ export function LiveChatPanel({
   trueListenerCount,
   isAudioPlaying,
   isPlayingIntro = false,
+  isPlayingRequest = false,
   isSignedIn,
   currentUserId,
   profile,
   viewerIsDompinator,
   isCurrentUserBanned,
+  searchableSongs,
+  songRequests,
+  songRequestVotes,
   onSendMessage,
   onDeleteMessage,
+  onSubmitSongRequest,
+  onVoteSongRequest,
   onOpenAuth,
   onOpenUserProfileByUid,
 }: LiveChatPanelProps) {
@@ -60,8 +90,18 @@ export function LiveChatPanel({
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [songQuery, setSongQuery] = useState('');
+  const [requestBusyId, setRequestBusyId] = useState<string | null>(null);
+  const [voteBusy, setVoteBusy] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    setPickerOpen(false);
+    setSongQuery('');
+    setChatError(null);
+  }, [channel.id]);
 
   useEffect(() => {
     if (!collapsed) {
@@ -121,7 +161,10 @@ export function LiveChatPanel({
         let target = 0.1;
         if (isAudioPlaying) {
           if (hasLiveSignal && hasNonZeroBins) {
-            const binIdx = Math.min(bins.length - 1, Math.floor((i / barCount) * (bins.length * 0.8)));
+            const binIdx = Math.min(
+              bins.length - 1,
+              Math.floor((i / barCount) * (bins.length * 0.8))
+            );
             target = Math.max(0.14, (bins[binIdx] / 255) * 0.96);
           } else {
             const wave =
@@ -152,6 +195,48 @@ export function LiveChatPanel({
     return () => cancelAnimationFrame(rafId);
   }, [isAudioPlaying]);
 
+  const activeSongRequests = useMemo(() => {
+    const playing = songRequests.find((r) => r.status === 'playing');
+    const pending = songRequests.filter((r) => r.status === 'pending');
+    return {
+      featured: playing || pending[0] || null,
+      queuedCount: pending.length,
+    };
+  }, [songRequests]);
+
+  const featuredRequestVotes = useMemo(() => {
+    const req = activeSongRequests.featured;
+    if (!req) {
+      return { up: 0, down: 0, myVote: null as SongRequestVote | null };
+    }
+    const relevant = songRequestVotes.filter((v) => v.requestId === req.id);
+    let up = 0;
+    let down = 0;
+    let myVote: SongRequestVote | null = null;
+    for (const v of relevant) {
+      if (v.vote === 'up') up += 1;
+      else down += 1;
+      if (currentUserId && v.voterId === currentUserId) {
+        myVote = v;
+      }
+    }
+    return { up, down, myVote };
+  }, [activeSongRequests.featured, songRequestVotes, currentUserId]);
+
+  const filteredSongs = useMemo(() => {
+    const q = songQuery.trim().toLowerCase();
+    const base = searchableSongs.filter((t) => t.kind === 'song');
+    if (!q) return base.slice(0, 24);
+    return base
+      .filter(
+        (t) =>
+          t.title.toLowerCase().includes(q) ||
+          t.artistOrHost.toLowerCase().includes(q) ||
+          t.ownerName.toLowerCase().includes(q)
+      )
+      .slice(0, 24);
+  }, [searchableSongs, songQuery]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = draft.trim();
@@ -168,6 +253,45 @@ export function LiveChatPanel({
     }
   };
 
+  const handlePickSongRequest = async (track: AudioTrack) => {
+    if (!isSignedIn || isCurrentUserBanned || requestBusyId) return;
+    setChatError(null);
+    setRequestBusyId(track.id);
+    try {
+      await onSubmitSongRequest(track);
+      setPickerOpen(false);
+      setSongQuery('');
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to submit song request.');
+    } finally {
+      setRequestBusyId(null);
+    }
+  };
+
+  const handleVoteClick = async (vote: 'up' | 'down') => {
+    const req = activeSongRequests.featured;
+    if (!req) return;
+    if (!isSignedIn) {
+      onOpenAuth();
+      return;
+    }
+    if (isCurrentUserBanned || voteBusy) return;
+    setChatError(null);
+    setVoteBusy(true);
+    try {
+      await onVoteSongRequest(req, vote, featuredRequestVotes.myVote);
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to record vote.');
+    } finally {
+      setVoteBusy(false);
+    }
+  };
+
+  const featured = activeSongRequests.featured;
+  const isApproved =
+    featuredRequestVotes.up > featuredRequestVotes.down ||
+    (featuredRequestVotes.up === 0 && featuredRequestVotes.down === 0);
+
   return (
     <aside
       aria-label="LIVE Chat"
@@ -183,9 +307,89 @@ export function LiveChatPanel({
           className="w-full h-7 block"
         />
         <span className="pointer-events-none absolute top-1 left-2.5 text-[9px] font-mono uppercase tracking-wider text-emerald-300/75">
-          {isPlayingIntro ? 'Radio Intro' : isAudioPlaying ? 'Live Audio' : 'Standby'}
+          {isPlayingIntro
+            ? 'Radio Intro'
+            : isPlayingRequest
+            ? 'Song Request'
+            : isAudioPlaying
+            ? 'Live Audio'
+            : 'Standby'}
         </span>
       </div>
+
+      {/* Song Request + Upvote / Downvote box directly underneath the Music Visualizer */}
+      {featured && (
+        <div
+          aria-label="Requested song vote box"
+          className="px-3 py-2 border-b border-emerald-500/25 bg-[#0A1713] flex items-center justify-between gap-2.5"
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <SongCoverArt
+              coverImageURL={featured.trackCoverURL}
+              alt={featured.trackTitle}
+              className="w-8 h-8 rounded shrink-0"
+              iconClassName="w-3.5 h-3.5"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider">
+                <span className={featured.status === 'playing' ? 'text-emerald-300 font-semibold' : 'text-emerald-400'}>
+                  {featured.status === 'playing' ? 'Playing Request' : 'Next Request'}
+                </span>
+                <span className="text-slate-600">·</span>
+                <span className={isApproved ? 'text-emerald-300' : 'text-amber-300'}>
+                  {featured.status === 'playing'
+                    ? 'On Air'
+                    : isApproved
+                    ? 'Yes (Plays Next)'
+                    : 'No (Will Skip)'}
+                </span>
+              </div>
+              <div className="text-xs font-semibold text-white truncate">
+                {featured.trackTitle}
+              </div>
+              <div className="text-[10px] text-slate-400 truncate">
+                {featured.trackArtist} · by @{featured.requesterName}
+                {activeSongRequests.queuedCount > 1 && ` · +${activeSongRequests.queuedCount - 1} queued`}
+              </div>
+            </div>
+          </div>
+
+          {featured.status === 'pending' && (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                disabled={voteBusy}
+                onClick={() => void handleVoteClick('up')}
+                aria-label="Upvote requested song"
+                title="Upvote (play next)"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-mono tabular-nums cursor-pointer transition ${
+                  featuredRequestVotes.myVote?.vote === 'up'
+                    ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                    : 'border-emerald-500/25 bg-[#0D1A15] text-slate-300 hover:border-emerald-400/60 hover:text-emerald-200'
+                }`}
+              >
+                <ThumbsUp className="w-3 h-3" />
+                <span>{featuredRequestVotes.up}</span>
+              </button>
+              <button
+                type="button"
+                disabled={voteBusy}
+                onClick={() => void handleVoteClick('down')}
+                aria-label="Downvote requested song"
+                title="Downvote (skip)"
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-mono tabular-nums cursor-pointer transition ${
+                  featuredRequestVotes.myVote?.vote === 'down'
+                    ? 'border-red-400 bg-red-500/25 text-red-200'
+                    : 'border-emerald-500/25 bg-[#0D1A15] text-slate-300 hover:border-red-400/60 hover:text-red-200'
+                }`}
+              >
+                <ThumbsDown className="w-3 h-3" />
+                <span>{featuredRequestVotes.down}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Header */}
       <div className="px-4 py-2.5 border-b border-emerald-500/20 bg-[#0A1310] flex items-center justify-between gap-2">
@@ -222,7 +426,7 @@ export function LiveChatPanel({
       {!collapsed && (
         <>
           {/* Message Feed */}
-          <div className="h-64 sm:h-72 overflow-y-auto px-3.5 py-3 space-y-2.5">
+          <div className="h-56 sm:h-64 overflow-y-auto px-3.5 py-3 space-y-2.5">
             {messages.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center px-3 space-y-1.5">
                 <MessageSquare className="w-5 h-5 text-emerald-400/60" />
@@ -230,7 +434,7 @@ export function LiveChatPanel({
                   Welcome to {channel.name} LIVE Chat
                 </p>
                 <p className="text-[11px] text-slate-400">
-                  Be the first listener to drop a message while tuned in.
+                  Be the first listener to drop a message or press + to request the next song.
                 </p>
               </div>
             ) : (
@@ -291,13 +495,82 @@ export function LiveChatPanel({
             <div ref={scrollEndRef} />
           </div>
 
+          {/* Searchable Song Request Picker Popover */}
+          {pickerOpen && isSignedIn && !isCurrentUserBanned && (
+            <div className="border-t border-emerald-500/25 bg-[#0A1511] p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-emerald-300">
+                  Request a Song to Play Next
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPickerOpen(false)}
+                  aria-label="Close song request search"
+                  className="p-0.5 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={songQuery}
+                  onChange={(e) => setSongQuery(e.target.value)}
+                  placeholder="Search songs or artists..."
+                  aria-label="Search songs to request"
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-md bg-[#070D0B] border border-emerald-500/25 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+              <div className="max-h-40 overflow-y-auto space-y-1 pr-0.5">
+                {filteredSongs.length === 0 ? (
+                  <div className="text-[11px] text-slate-400 text-center py-3">
+                    No matching songs found.
+                  </div>
+                ) : (
+                  filteredSongs.map((track) => (
+                    <div
+                      key={track.id}
+                      className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md bg-[#0D1A15] border border-emerald-500/15 hover:border-emerald-500/40"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <SongCoverArt
+                          coverImageURL={track.coverImageURL}
+                          alt={track.title}
+                          className="w-7 h-7 rounded shrink-0"
+                          iconClassName="w-3 h-3"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-white truncate">
+                            {track.title}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {track.artistOrHost} · {formatDuration(track.durationSeconds)}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={requestBusyId === track.id}
+                        onClick={() => void handlePickSongRequest(track)}
+                        className="px-2 py-1 rounded rds-emerald-material text-slate-950 font-semibold text-[11px] whitespace-nowrap shrink-0 hover:brightness-110 disabled:opacity-50 cursor-pointer"
+                      >
+                        {requestBusyId === track.id ? '...' : 'Request'}
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
           {chatError && (
             <div className="px-3.5 py-1.5 bg-red-950/50 border-t border-red-500/30 text-[11px] text-red-200">
               {chatError}
             </div>
           )}
 
-          {/* Input Footer */}
+          {/* Input Footer (+ Song Request button to the left of chatting text box) */}
           <div className="p-2.5 border-t border-emerald-500/15 bg-[#09100E]">
             {isSignedIn && profile ? (
               isCurrentUserBanned ? (
@@ -305,7 +578,20 @@ export function LiveChatPanel({
                   Banned accounts cannot send chat messages.
                 </div>
               ) : (
-                <form onSubmit={(e) => void handleSubmit(e)} className="flex items-center gap-2">
+                <form onSubmit={(e) => void handleSubmit(e)} className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPickerOpen((o) => !o)}
+                    aria-label="Request a song to play next"
+                    title="Request a song to play next"
+                    className={`w-8 h-8 rounded-lg border flex items-center justify-center transition cursor-pointer shrink-0 ${
+                      pickerOpen
+                        ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                        : 'border-emerald-500/30 bg-[#0C1512] text-emerald-300 hover:border-emerald-400 hover:text-emerald-200'
+                    }`}
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
                   <input
                     type="text"
                     maxLength={280}
@@ -326,13 +612,24 @@ export function LiveChatPanel({
                 </form>
               )
             ) : (
-              <button
-                type="button"
-                onClick={onOpenAuth}
-                className="w-full py-2 rounded-lg border border-emerald-500/30 bg-[#0C1512] text-xs font-semibold text-emerald-200 hover:border-emerald-400 cursor-pointer transition"
-              >
-                Sign in with an account to join LIVE Chat
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  aria-label="Sign in to request a song"
+                  title="Sign in to request a song"
+                  className="w-8 h-8 rounded-lg border border-emerald-500/30 bg-[#0C1512] text-emerald-300 hover:border-emerald-400 flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="flex-1 py-2 rounded-lg border border-emerald-500/30 bg-[#0C1512] text-xs font-semibold text-emerald-200 hover:border-emerald-400 cursor-pointer transition"
+                >
+                  Sign in with an account to join LIVE Chat
+                </button>
+              </div>
             )}
           </div>
         </>
@@ -340,3 +637,4 @@ export function LiveChatPanel({
     </aside>
   );
 }
+

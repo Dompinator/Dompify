@@ -29,6 +29,8 @@ export interface ActivePlayback {
   track?: AudioTrack;
   syncState?: UniversalSyncState;
   isPlayingIntro?: boolean;
+  isPlayingRequest?: boolean;
+  requestByUsername?: string;
   audioUrl: string | null;
   synthPresetId: string | null;
   revokeOnCleanup: boolean;
@@ -63,7 +65,10 @@ export function LivePlayerDock({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const latestOffsetRef = useRef<number>(0);
   latestOffsetRef.current =
-    playback?.mode === 'channel' && !playback.isPlayingIntro && playback.syncState
+    playback?.mode === 'channel' &&
+    !playback.isPlayingIntro &&
+    !playback.isPlayingRequest &&
+    playback.syncState
       ? playback.syncState.offsetSeconds
       : 0;
   const [volume, setVolume] = useState(0.75);
@@ -105,14 +110,19 @@ export function LivePlayerDock({
   useEffect(() => {
     setTrackPos(0);
     setScrubbingPos(null);
-  }, [playback?.track?.id, playback?.isPlayingIntro, playback?.channel?.id]);
+  }, [
+    playback?.track?.id,
+    playback?.isPlayingIntro,
+    playback?.isPlayingRequest,
+    playback?.channel?.id,
+  ]);
 
-  // Advance timer for procedural synth tracks/episodes (e.g. demo podcasts) when playing
+  // Advance timer for procedural synth tracks/episodes OR synth song requests when playing
   useEffect(() => {
     if (
       !isPlaying ||
       !playback ||
-      playback.mode !== 'track' ||
+      (playback.mode !== 'track' && !playback.isPlayingRequest) ||
       playback.audioUrl ||
       !playback.synthPresetId ||
       playback.isLoading
@@ -131,7 +141,15 @@ export function LivePlayerDock({
       });
     }, 500);
     return () => window.clearInterval(id);
-  }, [isPlaying, playback?.mode, playback?.audioUrl, playback?.synthPresetId, playback?.isLoading, playback?.track?.id]);
+  }, [
+    isPlaying,
+    playback?.mode,
+    playback?.isPlayingRequest,
+    playback?.audioUrl,
+    playback?.synthPresetId,
+    playback?.isLoading,
+    playback?.track?.id,
+  ]);
 
   // Revoke previous blob URL only when audioUrl actually changes or unmounts
   useEffect(() => {
@@ -146,6 +164,8 @@ export function LivePlayerDock({
   // Handle switching audio source (URL vs procedural synth)
   const slotKey = playback?.isPlayingIntro
     ? `intro_${playback.channel?.id}_${playback.channel?.introId}`
+    : playback?.isPlayingRequest
+    ? `req_${playback.channel?.id}_${playback.track?.id}`
     : playback?.syncState?.currentSlot
     ? `${playback.syncState.currentSlot.slotIndex}_${playback.syncState.currentSlot.track.id}`
     : '';
@@ -187,12 +207,18 @@ export function LivePlayerDock({
         if (
           playback.mode === 'channel' &&
           !playback.isPlayingIntro &&
+          !playback.isPlayingRequest &&
           liveOffset > 0 &&
           Number.isFinite(audio.duration) &&
           liveOffset < audio.duration - 0.5
         ) {
           audio.currentTime = liveOffset;
-        } else if (playback.mode === 'channel' && !playback.isPlayingIntro && audio.ended) {
+        } else if (
+          playback.mode === 'channel' &&
+          !playback.isPlayingIntro &&
+          !playback.isPlayingRequest &&
+          audio.ended
+        ) {
           audio.currentTime = liveOffset;
         }
         if (isPlaying) {
@@ -224,7 +250,15 @@ export function LivePlayerDock({
         synthPlayer.stop();
       }
     }
-  }, [playback?.audioUrl, playback?.synthPresetId, playback?.isLoading, playback?.mode, playback?.isPlayingIntro, slotKey]);
+  }, [
+    playback?.audioUrl,
+    playback?.synthPresetId,
+    playback?.isLoading,
+    playback?.mode,
+    playback?.isPlayingIntro,
+    playback?.isPlayingRequest,
+    slotKey,
+  ]);
 
   // Play / Pause toggle reaction (resumes at exact live universal sync position for channels)
   useEffect(() => {
@@ -236,6 +270,7 @@ export function LivePlayerDock({
         if (
           playback.mode === 'channel' &&
           !playback.isPlayingIntro &&
+          !playback.isPlayingRequest &&
           Number.isFinite(audio.duration) &&
           liveOffset < audio.duration - 0.5
         ) {
@@ -252,7 +287,7 @@ export function LivePlayerDock({
       if (isPlaying) {
         synthPlayer.start(
           playback.synthPresetId,
-          playback.mode === 'track' ? trackPos : latestOffsetRef.current
+          playback.mode === 'track' || playback.isPlayingRequest ? trackPos : latestOffsetRef.current
         );
       } else {
         synthPlayer.stop();
@@ -260,11 +295,12 @@ export function LivePlayerDock({
     }
   }, [isPlaying]);
 
-  // Keep native <audio> drift synced in 24/7 Universal Sync mode without interrupting Radio Intros
+  // Keep native <audio> drift synced in 24/7 Universal Sync mode without interrupting Radio Intros or Song Requests
   useEffect(() => {
     if (
       playback?.mode === 'channel' &&
       !playback.isPlayingIntro &&
+      !playback.isPlayingRequest &&
       playback.syncState &&
       playback.audioUrl &&
       audioRef.current &&
@@ -285,7 +321,13 @@ export function LivePlayerDock({
         }
       }
     }
-  }, [playback?.syncState?.offsetSeconds, playback?.isPlayingIntro, isPlaying, autoplayBlocked]);
+  }, [
+    playback?.syncState?.offsetSeconds,
+    playback?.isPlayingIntro,
+    playback?.isPlayingRequest,
+    isPlaying,
+    autoplayBlocked,
+  ]);
 
   // Real-time spectrum visualizer bar drawing
   const activelyHearing = isPlaying && !autoplayBlocked && !playback?.isLoading;
@@ -329,10 +371,15 @@ export function LivePlayerDock({
 
   const isChannelMode = Boolean(playback && playback.mode === 'channel' && playback.channel);
   const isPlayingIntro = Boolean(isChannelMode && playback?.isPlayingIntro);
+  const isPlayingRequest = Boolean(isChannelMode && !isPlayingIntro && playback?.isPlayingRequest);
   const currentSlotKind =
-    isChannelMode && !isPlayingIntro ? playback?.syncState?.currentSlot?.kind : undefined;
+    isChannelMode && !isPlayingIntro && !isPlayingRequest
+      ? playback?.syncState?.currentSlot?.kind
+      : undefined;
   const activeTrack = playback
-    ? isChannelMode
+    ? isPlayingRequest
+      ? playback.track
+      : isChannelMode
       ? playback.syncState?.currentSlot?.track
       : playback.track
     : undefined;
@@ -390,15 +437,18 @@ export function LivePlayerDock({
     return sharedAudioElement;
   }
 
-  const displayOffset = isPlayingIntro
-    ? trackPos
-    : isChannelMode
-    ? playback.syncState?.offsetSeconds ?? 0
-    : scrubbingPos !== null
-    ? scrubbingPos
-    : trackPos;
+  const displayOffset =
+    isPlayingIntro || isPlayingRequest
+      ? trackPos
+      : isChannelMode
+      ? playback.syncState?.offsetSeconds ?? 0
+      : scrubbingPos !== null
+      ? scrubbingPos
+      : trackPos;
   const displayDuration = isPlayingIntro
     ? trackDur || (playback.channel?.introDurationSeconds || 15)
+    : isPlayingRequest
+    ? trackDur || (activeTrack?.durationSeconds || 120)
     : isChannelMode
     ? playback.syncState?.durationSeconds ?? (activeTrack?.durationSeconds || 120)
     : trackDur || (activeTrack?.durationSeconds || 120);
@@ -427,6 +477,7 @@ export function LivePlayerDock({
       if (
         playback.mode === 'channel' &&
         !playback.isPlayingIntro &&
+        !playback.isPlayingRequest &&
         Number.isFinite(audioRef.current.duration) &&
         liveOffset < audioRef.current.duration - 0.5
       ) {
@@ -616,6 +667,8 @@ export function LivePlayerDock({
                   <span className="hidden sm:inline font-mono tabular-nums">
                     {isPlayingIntro
                       ? 'Joining 24/7 live broadcast next...'
+                      : isPlayingRequest
+                      ? `Song Request · by @${playback.requestByUsername || 'Listener'}`
                       : playback.syncState?.isEmpty
                       ? 'Waiting for active songs or talk parts'
                       : currentSlotKind === 'talk'

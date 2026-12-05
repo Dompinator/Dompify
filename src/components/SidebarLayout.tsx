@@ -7,6 +7,7 @@ import {
   Music,
   Plus,
   Radio,
+  Sparkles,
   Trophy,
   User as UserIcon,
   X,
@@ -24,6 +25,7 @@ interface SidebarLayoutProps {
   isSignedIn: boolean;
   onOpenAuth: () => void;
   onOpenMyProfile: () => void;
+  onOpenWrapped: () => void;
   onCreateChannelShortcut: () => void;
   children: React.ReactNode;
 }
@@ -68,6 +70,7 @@ export function SidebarLayout({
   isSignedIn,
   onOpenAuth,
   onOpenMyProfile,
+  onOpenWrapped,
   onCreateChannelShortcut,
   children,
 }: SidebarLayoutProps) {
@@ -202,8 +205,17 @@ export function SidebarLayout({
             </div>
           </div>
 
-          {/* Right Action: Profile PFP Bubble when signed in, Sign In button when signed out */}
-          <div className="shrink-0">
+          {/* Right Actions: Dompify WRAPPED button immediately to the left of Profile PFP Bubble */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenWrapped}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 hover:bg-emerald-500/25 hover:border-emerald-300 text-xs font-display font-bold text-emerald-200 whitespace-nowrap shrink-0 cursor-pointer transition"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <span>Dompify WRAPPED</span>
+            </button>
+
             {isSignedIn && profile ? (
               <button
                 type="button"

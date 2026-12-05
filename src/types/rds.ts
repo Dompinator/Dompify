@@ -402,3 +402,111 @@ export interface UniversalSyncState {
   upcomingSlots: UnrolledSlot[];
   skippedAdBeforeCurrent: boolean;
 }
+
+export type SongRequestStatus = 'pending' | 'playing' | 'completed' | 'rejected';
+
+export interface ChannelSongRequest {
+  id: string;
+  channelId: string;
+  channelIsPublic: boolean;
+  ownerId: string;
+  requesterId: string;
+  requesterName: string;
+  requesterPhotoURL?: string;
+  trackId: string;
+  trackTitle: string;
+  trackArtist: string;
+  trackDurationSeconds: number;
+  trackCoverURL?: string;
+  afterSlotIndex: number;
+  status: SongRequestStatus;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SongRequestVote {
+  id: string;
+  channelId: string;
+  channelIsPublic: boolean;
+  ownerId: string;
+  requestId: string;
+  voterId: string;
+  vote: 'up' | 'down';
+  updatedAtMs: number;
+}
+
+export interface TopFanRecord {
+  fanId: string;
+  creatorId: string;
+  fanUsername: string;
+  fanPhotoURL?: string;
+  listenCount: number;
+  songStreams: number;
+  radioPlays: number;
+  podcastPlays: number;
+  lastListenedAtMs: number;
+}
+
+export interface WrappedArtistEntry {
+  name: string;
+  plays: number;
+  seconds: number;
+}
+
+export interface WrappedTrackEntry {
+  id: string;
+  title: string;
+  artist: string;
+  plays: number;
+  seconds: number;
+}
+
+export interface WrappedChannelEntry {
+  id: string;
+  name: string;
+  genre: string;
+  plays: number;
+  seconds: number;
+}
+
+export interface WrappedPodcastEntry {
+  id: string;
+  title: string;
+  ownerName: string;
+  category: string;
+  plays: number;
+  seconds: number;
+}
+
+export interface UserWrappedStats {
+  userId: string;
+  totalListens: number;
+  totalSecondsListened: number;
+  songPlaysCount: number;
+  radioTuneInsCount: number;
+  podcastPlaysCount: number;
+  artistsMap: Record<string, WrappedArtistEntry>;
+  tracksMap: Record<string, WrappedTrackEntry>;
+  channelsMap: Record<string, WrappedChannelEntry>;
+  podcastsMap: Record<string, WrappedPodcastEntry>;
+  genresMap: Record<string, number>;
+  updatedAtMs: number;
+}
+
+export function createEmptyWrappedStats(userId = 'guest'): UserWrappedStats {
+  return {
+    userId,
+    totalListens: 0,
+    totalSecondsListened: 0,
+    songPlaysCount: 0,
+    radioTuneInsCount: 0,
+    podcastPlaysCount: 0,
+    artistsMap: {},
+    tracksMap: {},
+    channelsMap: {},
+    podcastsMap: {},
+    genresMap: {},
+    updatedAtMs: Date.now(),
+  };
+}
+

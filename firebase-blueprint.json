@@ -1075,6 +1075,276 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SongRequest": {
+      "title": "SongRequest",
+      "description": "Listener song request queued for voting under a radio channel's visualizer",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelIsPublic": {
+          "type": "boolean"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requesterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "requesterPhotoURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "trackArtist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "trackDurationSeconds": {
+          "type": "number"
+        },
+        "trackCoverURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "afterSlotIndex": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "playing", "completed", "rejected"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "channelId",
+        "channelIsPublic",
+        "ownerId",
+        "requesterId",
+        "requesterName",
+        "trackId",
+        "trackTitle",
+        "trackArtist",
+        "trackDurationSeconds",
+        "afterSlotIndex",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SongRequestVote": {
+      "title": "SongRequestVote",
+      "description": "Individual upvote or downvote on a radio channel song request",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "channelIsPublic": {
+          "type": "boolean"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "voterId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vote": {
+          "type": "string",
+          "enum": ["up", "down"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "channelId",
+        "channelIsPublic",
+        "ownerId",
+        "requestId",
+        "voterId",
+        "vote",
+        "updatedAt"
+      ]
+    },
+    "TopFanRecord": {
+      "title": "TopFanRecord",
+      "description": "Private creator analytics entry tracking how much a specific listener has played a creator's songs, radios, and podcasts",
+      "type": "object",
+      "properties": {
+        "fanId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fanUsername": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "fanPhotoURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "listenCount": {
+          "type": "integer"
+        },
+        "songStreams": {
+          "type": "integer"
+        },
+        "radioPlays": {
+          "type": "integer"
+        },
+        "podcastPlays": {
+          "type": "integer"
+        },
+        "lastListenedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "fanId",
+        "creatorId",
+        "fanUsername",
+        "listenCount",
+        "songStreams",
+        "radioPlays",
+        "podcastPlays",
+        "lastListenedAt"
+      ]
+    },
+    "UserWrappedStats": {
+      "title": "UserWrappedStats",
+      "description": "Personalized Dompify WRAPPED listening summary for an account",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "totalListens": {
+          "type": "integer"
+        },
+        "totalSecondsListened": {
+          "type": "integer"
+        },
+        "songPlaysCount": {
+          "type": "integer"
+        },
+        "radioTuneInsCount": {
+          "type": "integer"
+        },
+        "podcastPlaysCount": {
+          "type": "integer"
+        },
+        "artistsMap": {
+          "type": "object"
+        },
+        "tracksMap": {
+          "type": "object"
+        },
+        "channelsMap": {
+          "type": "object"
+        },
+        "podcastsMap": {
+          "type": "object"
+        },
+        "genresMap": {
+          "type": "object"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "totalListens",
+        "totalSecondsListened",
+        "songPlaysCount",
+        "radioTuneInsCount",
+        "podcastPlaysCount",
+        "artistsMap",
+        "tracksMap",
+        "channelsMap",
+        "podcastsMap",
+        "genresMap",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1093,6 +1363,14 @@
     "/users/{userId}/warnings/{warningId}": {
       "schema": { "$ref": "#/entities/UserWarning" },
       "description": "Active and dismissed moderation warnings for a user"
+    },
+    "/users/{userId}/topFans/{fanId}": {
+      "schema": { "$ref": "#/entities/TopFanRecord" },
+      "description": "Private creator Top Fans records visible exclusively to userId"
+    },
+    "/users/{userId}/wrapped/{docId}": {
+      "schema": { "$ref": "#/entities/UserWrappedStats" },
+      "description": "Private Dompify WRAPPED listening analytics for userId"
     },
     "/removedAccounts/{userId}": {
       "schema": { "$ref": "#/entities/RemovedAccount" },
@@ -1125,6 +1403,14 @@
     "/channels/{channelId}/introChunks/{chunkId}": {
       "schema": { "$ref": "#/entities/IntroChunk" },
       "description": "Chunked base64 audio payloads for a radio channel intro"
+    },
+    "/channels/{channelId}/songRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/SongRequest" },
+      "description": "Listener song requests waiting for voting or playback on a radio channel"
+    },
+    "/channels/{channelId}/songRequestVotes/{voteId}": {
+      "schema": { "$ref": "#/entities/SongRequestVote" },
+      "description": "Individual listener upvote/downvote records on channel song requests"
     },
     "/podcasts/{podcastId}": {
       "schema": { "$ref": "#/entities/Podcast" },

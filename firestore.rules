@@ -565,8 +565,133 @@ service cloud.firestore {
         && data.trackIds[1] is string
         && data.trackIds[2] is string
         && data.trackIds[3] is string
-        && data.isPublic is bool
+      && data.isPublic is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidSongRequest(data, channelId, requestId) {
+      return data.keys().hasAll([
+          'id', 'channelId', 'channelIsPublic', 'ownerId', 'requesterId', 'requesterName',
+          'trackId', 'trackTitle', 'trackArtist', 'trackDurationSeconds', 'afterSlotIndex',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'channelId', 'channelIsPublic', 'ownerId', 'requesterId', 'requesterName',
+          'requesterPhotoURL', 'trackId', 'trackTitle', 'trackArtist', 'trackDurationSeconds',
+          'trackCoverURL', 'afterSlotIndex', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == requestId
+        && data.channelId is string
+        && data.channelId == channelId
+        && data.channelIsPublic is bool
+        && isValidId(data.ownerId)
+        && isValidId(data.requesterId)
+        && data.requesterName is string
+        && data.requesterName.size() >= 1
+        && data.requesterName.size() <= 80
+        && (!('requesterPhotoURL' in data) || (data.requesterPhotoURL is string && data.requesterPhotoURL.size() <= 150000))
+        && isValidId(data.trackId)
+        && data.trackTitle is string
+        && data.trackTitle.size() >= 1
+        && data.trackTitle.size() <= 100
+        && data.trackArtist is string
+        && data.trackArtist.size() >= 1
+        && data.trackArtist.size() <= 80
+        && data.trackDurationSeconds is number
+        && data.trackDurationSeconds > 0
+        && (!('trackCoverURL' in data) || (data.trackCoverURL is string && data.trackCoverURL.size() <= 150000))
+        && data.afterSlotIndex is int
+        && data.afterSlotIndex >= 0
+        && data.status is string
+        && data.status in ['pending', 'playing', 'completed', 'rejected']
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSongRequestVote(data, channelId, voteId) {
+      return data.keys().hasAll([
+          'id', 'channelId', 'channelIsPublic', 'ownerId', 'requestId', 'voterId', 'vote', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'channelId', 'channelIsPublic', 'ownerId', 'requestId', 'voterId', 'vote', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == voteId
+        && data.channelId is string
+        && data.channelId == channelId
+        && data.channelIsPublic is bool
+        && isValidId(data.ownerId)
+        && isValidId(data.requestId)
+        && isValidId(data.voterId)
+        && data.vote is string
+        && data.vote in ['up', 'down']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTopFan(data, userId, fanId) {
+      return data.keys().hasAll([
+          'fanId', 'creatorId', 'fanUsername', 'listenCount', 'songStreams', 'radioPlays', 'podcastPlays', 'lastListenedAt'
+        ])
+        && data.keys().hasOnly([
+          'fanId', 'creatorId', 'fanUsername', 'fanPhotoURL', 'listenCount', 'songStreams', 'radioPlays', 'podcastPlays', 'lastListenedAt'
+        ])
+        && data.fanId is string
+        && data.fanId == fanId
+        && isValidId(data.fanId)
+        && data.creatorId is string
+        && data.creatorId == userId
+        && isValidId(data.creatorId)
+        && data.fanUsername is string
+        && data.fanUsername.size() >= 1
+        && data.fanUsername.size() <= 80
+        && (!('fanPhotoURL' in data) || (data.fanPhotoURL is string && data.fanPhotoURL.size() <= 150000))
+        && data.listenCount is int
+        && data.listenCount >= 1
+        && data.songStreams is int
+        && data.songStreams >= 0
+        && data.radioPlays is int
+        && data.radioPlays >= 0
+        && data.podcastPlays is int
+        && data.podcastPlays >= 0
+        && data.lastListenedAt is timestamp;
+    }
+
+    function isValidWrappedStats(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'totalListens', 'totalSecondsListened', 'songPlaysCount',
+          'radioTuneInsCount', 'podcastPlaysCount', 'artistsMap', 'tracksMap',
+          'channelsMap', 'podcastsMap', 'genresMap', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'totalListens', 'totalSecondsListened', 'songPlaysCount',
+          'radioTuneInsCount', 'podcastPlaysCount', 'artistsMap', 'tracksMap',
+          'channelsMap', 'podcastsMap', 'genresMap', 'updatedAt'
+        ])
+        && data.userId is string
+        && data.userId == userId
+        && isValidId(data.userId)
+        && data.totalListens is int
+        && data.totalListens >= 0
+        && data.totalSecondsListened is int
+        && data.totalSecondsListened >= 0
+        && data.songPlaysCount is int
+        && data.songPlaysCount >= 0
+        && data.radioTuneInsCount is int
+        && data.radioTuneInsCount >= 0
+        && data.podcastPlaysCount is int
+        && data.podcastPlaysCount >= 0
+        && data.artistsMap is map
+        && data.artistsMap.size() <= 30
+        && data.tracksMap is map
+        && data.tracksMap.size() <= 30
+        && data.channelsMap is map
+        && data.channelsMap.size() <= 20
+        && data.podcastsMap is map
+        && data.podcastsMap.size() <= 20
+        && data.genresMap is map
+        && data.genresMap.size() <= 15
         && data.updatedAt is timestamp;
     }
 
@@ -775,6 +900,53 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['dismissed', 'dismissedAt']);
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(warningId) && (isOwner(userId) || isDompinator());
       }
+
+      // Private Creator Top Fans (ONLY the creator userId can list/view their Top Fans)
+      match /topFans/{fanId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(fanId) && (isOwner(userId) || isOwner(fanId));
+        allow list: if isSignedIn() && resource.data.creatorId == request.auth.uid;
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(fanId)
+          && isOwner(fanId)
+          && !isOwner(userId)
+          && isValidTopFan(incoming(), userId, fanId)
+          && incoming().listenCount == 1
+          && (incoming().songStreams + incoming().radioPlays + incoming().podcastPlays) == 1
+          && incoming().lastListenedAt == request.time;
+        allow update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(fanId)
+          && isOwner(fanId)
+          && !isOwner(userId)
+          && isValidTopFan(incoming(), userId, fanId)
+          && incoming().fanId == existing().fanId
+          && incoming().creatorId == existing().creatorId
+          && incoming().listenCount == existing().listenCount + 1
+          && (incoming().songStreams + incoming().radioPlays + incoming().podcastPlays)
+             == (existing().songStreams + existing().radioPlays + existing().podcastPlays) + 1
+          && incoming().songStreams >= existing().songStreams
+          && incoming().radioPlays >= existing().radioPlays
+          && incoming().podcastPlays >= existing().podcastPlays
+          && incoming().lastListenedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fanUsername', 'fanPhotoURL', 'listenCount', 'songStreams', 'radioPlays', 'podcastPlays', 'lastListenedAt'
+          ]);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(fanId) && (isOwner(userId) || isDompinator());
+      }
+
+      // Private Dompify WRAPPED Summary
+      match /wrapped/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+        allow create, update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(docId)
+          && isOwner(userId)
+          && isValidWrappedStats(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(docId) && (isOwner(userId) || isDompinator());
+      }
     }
 
     // Radio Channels
@@ -959,6 +1131,76 @@ service cloud.firestore {
           && isValidId(channelId)
           && isValidId(chunkId)
           && (isChannelOwner(channelId) || isDompinator());
+      }
+
+      // Radio Channel Song Requests (+ button in LIVE Chat)
+      match /songRequests/{requestId} {
+        allow get: if isValidId(channelId) && isValidId(requestId) && (
+          isKnownPublicChannel(channelId)
+          || isChannelOwner(channelId)
+          || isDompinator()
+        );
+        allow list: if resource.data.channelIsPublic == true
+          || isChannelOwner(channelId)
+          || isDompinator();
+        allow create: if isSignedIn()
+          && isNotBanned()
+          && isValidId(channelId)
+          && isValidId(requestId)
+          && isValidSongRequest(incoming(), channelId, requestId)
+          && incoming().requesterId == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (isKnownPublicChannel(channelId) || isChannelOwner(channelId) || isDompinator());
+        allow update: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(requestId)
+          && isValidSongRequest(incoming(), channelId, requestId)
+          && incoming().requesterId == existing().requesterId
+          && incoming().trackId == existing().trackId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && (isKnownPublicChannel(channelId) || isChannelOwner(channelId) || isDompinator());
+        allow delete: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(requestId)
+          && (isOwner(existing().requesterId) || isChannelOwner(channelId) || isDompinator());
+      }
+
+      // Radio Channel Song Request Votes (Upvote / Downvote per user)
+      match /songRequestVotes/{voteId} {
+        allow get: if isValidId(channelId) && isValidId(voteId) && (
+          isKnownPublicChannel(channelId)
+          || isChannelOwner(channelId)
+          || isDompinator()
+        );
+        allow list: if resource.data.channelIsPublic == true
+          || isChannelOwner(channelId)
+          || isDompinator();
+        allow create: if isSignedIn()
+          && isNotBanned()
+          && isValidId(channelId)
+          && isValidId(voteId)
+          && isValidSongRequestVote(incoming(), channelId, voteId)
+          && incoming().voterId == request.auth.uid
+          && incoming().updatedAt == request.time
+          && (isKnownPublicChannel(channelId) || isChannelOwner(channelId) || isDompinator());
+        allow update: if isSignedIn()
+          && isNotBanned()
+          && isValidId(channelId)
+          && isValidId(voteId)
+          && isValidSongRequestVote(incoming(), channelId, voteId)
+          && isOwner(existing().voterId)
+          && incoming().voterId == existing().voterId
+          && incoming().requestId == existing().requestId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['vote', 'updatedAt']);
+        allow delete: if isSignedIn()
+          && isValidId(channelId)
+          && isValidId(voteId)
+          && (isOwner(existing().voterId) || isChannelOwner(channelId) || isDompinator());
       }
     }
 
