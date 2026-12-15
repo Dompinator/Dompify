@@ -16,6 +16,7 @@ import { formatDuration } from '../lib/cooldowns';
 import type { Podcast, PodcastEpisode, UserProfile } from '../types/rds';
 import { CreatorBadgeIcon } from './HexShieldArt';
 import { MicRecorderWidget } from './MicRecorderWidget';
+import { ShareButton } from './ShareButton';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 interface PodcastDetailModalProps {
@@ -195,30 +196,33 @@ export function PodcastDetailModal({
               </div>
             </button>
 
-            {canManage && (
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFormError(null);
-                    setFormNotice(null);
-                    setShowAddForm((v) => !v);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  {showAddForm ? 'Close Episode Form' : 'New Episode'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onRequestDeletePodcast(podcast)}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-red-500/35 text-xs font-medium text-red-300 hover:bg-red-950/50 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Delete Show
-                </button>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <ShareButton type="podcast" id={podcast.id} itemName={podcast.title} />
+              {canManage && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormError(null);
+                      setFormNotice(null);
+                      setShowAddForm((v) => !v);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs hover:brightness-110 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {showAddForm ? 'Close Episode Form' : 'New Episode'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRequestDeletePodcast(podcast)}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-red-500/35 text-xs font-medium text-red-300 hover:bg-red-950/50 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete Show
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </div>
 

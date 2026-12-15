@@ -48,6 +48,7 @@ import {
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover, CreatorBadgeIcon, SongCoverArt } from './HexShieldArt';
+import { ShareButton } from './ShareButton';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 type ProfileSectionTab = 'songs' | 'radio_podcasts' | 'ads';
@@ -693,6 +694,14 @@ export function UserProfileModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {!profile.isStarterDemo && (
+              <ShareButton
+                type="user"
+                id={profile.uid}
+                label="Share"
+                itemName={`@${profile.username}`}
+              />
+            )}
             {isOwnProfile && !profile.isStarterDemo && (
               <button
                 type="button"
@@ -1692,6 +1701,7 @@ export function UserProfileModal({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
+                        <ShareButton type="song" id={track.id} itemName={track.title} compact />
                         <button
                           type="button"
                           onClick={() => onPlaySong(track)}
@@ -1806,6 +1816,7 @@ export function UserProfileModal({
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
+                            <ShareButton type="radio" id={ch.id} itemName={ch.name} compact />
                             <button
                               type="button"
                               onClick={() => onToggleFavoriteChannel(ch)}
@@ -1884,14 +1895,17 @@ export function UserProfileModal({
                             </div>
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => onPlayPodcast(pod)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md rds-emerald-material text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
-                        >
-                          <Play className="w-3 h-3" />
-                          Episodes
-                        </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <ShareButton type="podcast" id={pod.id} itemName={pod.title} compact />
+                          <button
+                            type="button"
+                            onClick={() => onPlayPodcast(pod)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md rds-emerald-material text-slate-950 text-xs font-semibold cursor-pointer shrink-0"
+                          >
+                            <Play className="w-3 h-3" />
+                            Episodes
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>

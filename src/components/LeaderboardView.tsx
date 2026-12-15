@@ -12,6 +12,7 @@ import {
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover, CreatorBadgeIcon, SongCoverArt } from './HexShieldArt';
+import { ShareButton } from './ShareButton';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 type LeaderboardTab = 'songs' | 'users' | 'radios' | 'podcasts';
@@ -207,7 +208,7 @@ export function LeaderboardView({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-4 shrink-0">
+                    <div className="flex items-center gap-3 shrink-0">
                       <div className="text-right font-mono tabular-nums">
                         <div className="text-xs font-semibold text-emerald-300">
                           +{gained7d.toLocaleString()} (7d)
@@ -216,6 +217,7 @@ export function LeaderboardView({
                           {track.playCount.toLocaleString()} total · {formatDuration(track.durationSeconds)}
                         </div>
                       </div>
+                      <ShareButton type="song" id={track.id} itemName={track.title} compact />
                       <button
                         type="button"
                         onClick={() => onPlaySong(track)}
@@ -258,10 +260,17 @@ export function LeaderboardView({
               {rankedUsers.map((u, idx) => {
                 const combinedTotal = u.totalStreams + u.totalPlays;
                 return (
-                  <button
+                  <div
                     key={u.uid}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => onOpenUserProfile(u)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenUserProfile(u);
+                      }
+                    }}
                     className="w-full px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-emerald-500/5 text-left cursor-pointer transition"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
@@ -293,13 +302,16 @@ export function LeaderboardView({
                       </div>
                     </div>
 
-                    <div className="text-right font-mono tabular-nums shrink-0">
-                      <div className="text-sm font-bold text-emerald-300">
-                        {combinedTotal.toLocaleString()}
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right font-mono tabular-nums">
+                        <div className="text-sm font-bold text-emerald-300">
+                          {combinedTotal.toLocaleString()}
+                        </div>
+                        <div className="text-[11px] text-slate-400">Total</div>
                       </div>
-                      <div className="text-[11px] text-slate-400">Total</div>
+                      <ShareButton type="user" id={u.uid} itemName={`@${u.username}`} compact />
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -364,7 +376,7 @@ export function LeaderboardView({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-4 shrink-0">
+                    <div className="flex items-center gap-3 shrink-0">
                       <div className="text-right font-mono tabular-nums">
                         <div className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-300">
                           <Headphones className="w-3.5 h-3.5" />
@@ -375,6 +387,7 @@ export function LeaderboardView({
                         </div>
                       </div>
 
+                      <ShareButton type="radio" id={ch.id} itemName={ch.name} compact />
                       <button
                         type="button"
                         onClick={() => onTuneIn(ch)}
@@ -450,7 +463,7 @@ export function LeaderboardView({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-4 shrink-0">
+                    <div className="flex items-center gap-3 shrink-0">
                       <div className="text-right font-mono tabular-nums">
                         <div className="text-xs font-semibold text-emerald-300">
                           +{gained7d.toLocaleString()} (7d)
@@ -460,6 +473,7 @@ export function LeaderboardView({
                         </div>
                       </div>
 
+                      <ShareButton type="podcast" id={pod.id} itemName={pod.title} compact />
                       <button
                         type="button"
                         onClick={() => onOpenPodcast(pod)}

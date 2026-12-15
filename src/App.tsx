@@ -3,6 +3,11 @@ import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { auth, testConnection } from './lib/firebase';
 import { unlockAudioOnGesture } from './lib/audioUnlock';
 import { liveMicBroadcaster, liveMicStreamPlayer } from './lib/liveMicAudio';
+import {
+  clearShareLinkFromLocation,
+  parseShareLinkFromLocation,
+  type ParsedShareLink,
+} from './lib/shareLinks';
 import { adToAudioTrack, computeUniversalSyncState } from './lib/universalSync';
 import {
   ACTIVE_LISTENER_TTL_MS,
@@ -36,6 +41,10 @@ import {
   dismissUserWarning,
   ensureGlobalStatsResetOnce,
   ensureUserProfile,
+  fetchChannelById,
+  fetchPodcastById,
+  fetchTrackById,
+  fetchUserProfileById,
   fetchUserTasteProfile,
   heartbeatChannelPresence,
   isDompinatorAccount,
@@ -152,6 +161,10 @@ import { WrappedModal } from './components/WrappedModal';
 function RDSAppContent() {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [pendingShareLink, setPendingShareLink] = useState<ParsedShareLink | null>(() =>
+    parseShareLinkFromLocation()
+  );
   const [activeSection, setActiveSection] = useState<AppSection>('discover');
   const [selectedDashboardChannelId, setSelectedDashboardChannelId] = useState<string | null>(null);
   const [showCreateChannelForm, setShowCreateChannelForm] = useState(false);
@@ -310,10 +323,34 @@ function RDSAppContent() {
         setActiveWarnings([]);
         setSelectedDashboardChannelId(null);
       }
+      setAuthReady(true);
     });
     return () => {
       unsubAuth();
       unsubProfile?.();
+    };
+  }, []);
+
+  // Listen for Share link copy notices & browser history deep links
+  useEffect(() => {
+    const handleShareCopied = (ev: Event) => {
+      const custom = ev as CustomEvent<{ itemName?: string }>;
+      const name = custom.detail?.itemName;
+      showNotice(
+        name ? `Copied share link for "${name}"!` : 'Copied share link to clipboard!'
+      );
+    };
+    const handlePopState = () => {
+      const parsed = parseShareLinkFromLocation();
+      if (parsed) {
+        setPendingShareLink(parsed);
+      }
+    };
+    window.addEventListener('dompify:share-copied', handleShareCopied);
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('dompify:share-copied', handleShareCopied);
+      window.removeEventListener('popstate', handlePopState);
     };
   }, []);
 
@@ -457,6 +494,95 @@ function RDSAppContent() {
     () => getTrendingTop30Songs(publicSongs, nowMs),
     [publicSongs, nowMs]
   );
+
+  // Resolve shared deep links (?song=, ?podcast=, ?user=, ?radio=) cleanly after auth initializes
+  useEffect(() => {
+    if (!authReady || !pendingShareLink) return;
+    const target = pendingShareLink;
+    setPendingShareLink(null);
+    clearShareLinkFromLocation();
+
+    void (async () => {
+      if (target.type === 'user') {
+        const localUser =
+          (profile?.uid === target.id ? profile : null) ||
+          allUsers.find((u) => u.uid === target.id) ||
+          null;
+        const foundUser = localUser || (await fetchUserProfileById(target.id));
+        if (foundUser) {
+          setActiveSongMenu(null);
+          setActiveChannelMenu(null);
+          setActivePodcastDetail(null);
+          setWrappedModalOpen(false);
+          setViewingProfile(foundUser);
+          showNotice(`Opened @${foundUser.username}'s profile.`);
+        } else {
+          showNotice('Shared user profile could not be found.');
+        }
+        return;
+      }
+
+      if (target.type === 'podcast') {
+        const localPod = podcasts.find((p) => p.id === target.id) || null;
+        const foundPod = localPod || (await fetchPodcastById(target.id));
+        if (foundPod) {
+          setViewingProfile(null);
+          setActiveSongMenu(null);
+          setActiveChannelMenu(null);
+          setWrappedModalOpen(false);
+          setSelectedDashboardChannelId(null);
+          setActiveSection('discover');
+          setActivePodcastDetail(foundPod);
+          showNotice(`Opened podcast "${foundPod.title}".`);
+        } else {
+          showNotice('Shared podcast could not be found.');
+        }
+        return;
+      }
+
+      if (target.type === 'song') {
+        const localSong =
+          tracksById[target.id] ||
+          publicSongs.find((t) => t.id === target.id) ||
+          null;
+        const foundSong = localSong || (await fetchTrackById(target.id));
+        if (foundSong) {
+          setTracksById((prev) => ({ ...prev, [foundSong.id]: foundSong }));
+          setViewingProfile(null);
+          setActivePodcastDetail(null);
+          setActiveChannelMenu(null);
+          setWrappedModalOpen(false);
+          setSelectedDashboardChannelId(null);
+          setActiveSection('song_browser');
+          setActiveSongMenu(foundSong);
+          showNotice(`Opened "${foundSong.title}" — click Play to listen.`);
+        } else {
+          showNotice('This song link is private or no longer available.');
+        }
+        return;
+      }
+
+      if (target.type === 'radio') {
+        const localChannel =
+          myChannels.find((c) => c.id === target.id) ||
+          publicChannels.find((c) => c.id === target.id) ||
+          null;
+        const foundChannel = localChannel || (await fetchChannelById(target.id));
+        if (foundChannel) {
+          setViewingProfile(null);
+          setActivePodcastDetail(null);
+          setActiveSongMenu(null);
+          setWrappedModalOpen(false);
+          setSelectedDashboardChannelId(null);
+          setActiveSection('discover');
+          setActiveChannelMenu(foundChannel);
+          showNotice(`Opened radio "${foundChannel.name}" — click Tune In to listen live.`);
+        } else {
+          showNotice('This radio link is private or no longer available.');
+        }
+      }
+    })();
+  }, [authReady, pendingShareLink]);
 
   const channelSubTargets = useMemo(() => {
     const map = new Map<string, boolean>();

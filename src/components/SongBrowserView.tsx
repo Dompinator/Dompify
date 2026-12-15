@@ -3,6 +3,7 @@ import { Play, Plus, Search, Trash2 } from 'lucide-react';
 import { formatDuration } from '../lib/cooldowns';
 import { getTrackLast7DaysStreams, type AudioTrack, type RadioChannel } from '../types/rds';
 import { SongCoverArt } from './HexShieldArt';
+import { ShareButton } from './ShareButton';
 
 interface SongBrowserViewProps {
   publicSongs: AudioTrack[];
@@ -208,6 +209,7 @@ export function SongBrowserView({
                           <Plus className="w-3 h-3" />
                           Use in Radio
                         </button>
+                        <ShareButton type="song" id={song.id} itemName={song.title} compact />
                         {(viewerIsDompinator || (currentUserId && song.ownerId === currentUserId)) &&
                           !song.isStarterDemo &&
                           onRequestDeleteSong && (

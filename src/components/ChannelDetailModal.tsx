@@ -17,6 +17,7 @@ import {
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover, CreatorBadgeIcon } from './HexShieldArt';
+import { ShareButton } from './ShareButton';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 interface ChannelDetailModalProps {
@@ -232,6 +233,7 @@ export function ChannelDetailModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <ShareButton type="radio" id={channel.id} itemName={channel.name} />
             {(isOwner || viewerIsDompinator) && !channel.isStarterDemo && onRequestDeleteChannel && (
               <button
                 type="button"

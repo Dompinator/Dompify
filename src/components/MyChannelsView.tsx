@@ -28,6 +28,7 @@ import {
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover } from './HexShieldArt';
+import { ShareButton } from './ShareButton';
 
 interface MyChannelsViewProps {
   user: User | null;
@@ -748,7 +749,7 @@ export function MyChannelsView({
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-emerald-500/15 flex items-center justify-between gap-3">
+                <div className="pt-3 border-t border-emerald-500/15 flex items-center justify-between gap-2">
                   <button
                     type="button"
                     onClick={() => onTuneIn(ch)}
@@ -756,14 +757,17 @@ export function MyChannelsView({
                   >
                     Listen Synced
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenDashboard(ch.id)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 hover:brightness-110 cursor-pointer transition"
-                  >
-                    Open Dashboard
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <ShareButton type="radio" id={ch.id} itemName={ch.name} compact />
+                    <button
+                      type="button"
+                      onClick={() => onOpenDashboard(ch.id)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0 hover:brightness-110 cursor-pointer transition"
+                    >
+                      Open Dashboard
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </article>
             ))}
@@ -840,7 +844,8 @@ export function MyChannelsView({
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-emerald-500/15 flex items-center justify-end gap-3">
+                <div className="pt-3 border-t border-emerald-500/15 flex items-center justify-end gap-2">
+                  <ShareButton type="podcast" id={pod.id} itemName={pod.title} compact />
                   <button
                     type="button"
                     onClick={() => onOpenPodcast(pod)}

@@ -4,6 +4,7 @@ import { formatDuration } from '../lib/cooldowns';
 import { compressSquareImageToDataUrl } from '../services/rdsService';
 import type { AudioTrack, TrackVisibility, UserProfile } from '../types/rds';
 import { CreatorBadgeIcon, SongCoverArt } from './HexShieldArt';
+import { ShareButton } from './ShareButton';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 interface SongDetailModalProps {
@@ -185,7 +186,8 @@ export function SongDetailModal({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <ShareButton type="song" id={track.id} itemName={track.title} />
             {(isOwner || viewerIsDompinator) && !track.isStarterDemo && onRequestDeleteTrack && (
               <button
                 type="button"

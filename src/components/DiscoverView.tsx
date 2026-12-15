@@ -29,6 +29,7 @@ import {
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover, CreatorBadgeIcon } from './HexShieldArt';
+import { ShareButton } from './ShareButton';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 type DiscoverCategory = 'radio' | 'users' | 'podcasts';
@@ -429,6 +430,7 @@ export function DiscoverView({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
+                      <ShareButton type="radio" id={ch.id} itemName={ch.name} compact />
                       <button
                         type="button"
                         onClick={() => onToggleFavorite(ch)}
@@ -485,10 +487,17 @@ export function DiscoverView({
         {category === 'users' && (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredUsers.map((u) => (
-              <button
+              <div
                 key={u.uid}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => onOpenUserProfile(u)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onOpenUserProfile(u);
+                  }
+                }}
                 className="rds-emerald-surface rounded-xl p-5 text-left hover:border-emerald-400/45 transition cursor-pointer flex items-center justify-between gap-4"
               >
                 <div className="flex items-center gap-3.5 min-w-0">
@@ -518,10 +527,13 @@ export function DiscoverView({
                     </div>
                   </div>
                 </div>
-                <span className="text-xs text-emerald-300 font-medium shrink-0">
-                  Profile
-                </span>
-              </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <ShareButton type="user" id={u.uid} itemName={`@${u.username}`} compact />
+                  <span className="text-xs text-emerald-300 font-medium shrink-0">
+                    Profile
+                  </span>
+                </div>
+              </div>
             ))}
             {filteredUsers.length === 0 && (
               <div className="col-span-full rds-emerald-surface rounded-xl p-10 text-center text-sm text-slate-400">
@@ -697,10 +709,13 @@ export function DiscoverView({
                       By {pod.ownerName} · {pod.totalPlays.toLocaleString()} plays
                     </div>
 
-                    <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0">
-                      <Play className="w-3.5 h-3.5" />
-                      Episodes ({pod.episodeCount})
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <ShareButton type="podcast" id={pod.id} itemName={pod.title} compact />
+                      <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg rds-emerald-material text-slate-950 font-semibold text-xs whitespace-nowrap shrink-0">
+                        <Play className="w-3.5 h-3.5" />
+                        Episodes ({pod.episodeCount})
+                      </span>
+                    </div>
                   </div>
                 </article>
               ))}

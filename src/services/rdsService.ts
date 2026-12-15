@@ -4434,3 +4434,54 @@ export function computeTasteSimilarityPercent(
   return Math.max(0, Math.min(100, Math.round((weightedSum / totalWeight) * 100)));
 }
 
+const VALID_DOC_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export async function fetchUserProfileById(uid: string): Promise<UserProfile | null> {
+  const cleanId = uid.trim();
+  if (!VALID_DOC_ID_RE.test(cleanId)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', cleanId));
+    if (!snap.exists()) return null;
+    return mapUserDoc(snap.id, snap.data());
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchChannelById(channelId: string): Promise<RadioChannel | null> {
+  const cleanId = channelId.trim();
+  if (!VALID_DOC_ID_RE.test(cleanId)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'channels', cleanId));
+    if (!snap.exists()) return null;
+    return mapChannelDoc(snap.id, snap.data());
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchTrackById(trackId: string): Promise<AudioTrack | null> {
+  const cleanId = trackId.trim();
+  if (!VALID_DOC_ID_RE.test(cleanId)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'tracks', cleanId));
+    if (!snap.exists()) return null;
+    return mapTrackDoc(snap.id, snap.data());
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPodcastById(podcastId: string): Promise<Podcast | null> {
+  const cleanId = podcastId.trim();
+  if (!VALID_DOC_ID_RE.test(cleanId)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'podcasts', cleanId));
+    if (!snap.exists()) return null;
+    return mapPodcastDoc(snap.id, snap.data());
+  } catch {
+    return null;
+  }
+}
+
+
