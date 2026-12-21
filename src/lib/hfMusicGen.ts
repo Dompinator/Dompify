@@ -742,21 +742,22 @@ function buildAceStepXlArgs(input: GenerateAiMusicInput, isSftMerge: boolean): {
   const vocalLang = input.instrumental ? 'unknown' : input.vocalLanguage || 'sv';
 
   // Tuned per official ACE-Step 1.5 XL / SFT+Turbo merge recommendations
-  let steps = isSftMerge ? 28 : 8;
+  // Clamped to Blursed Space's slider max (DiT Inference Steps: min=1, max=20, step=1)
+  let steps = isSftMerge ? 18 : 8;
   let cfgScale = isSftMerge ? 5.0 : 1.0;
   let lmTemp = 0.85;
   let lmCfg = 2.0;
   let sampler = 'ode';
 
   if (input.qualityMode === 'expressive') {
-    steps = isSftMerge ? 32 : 8;
+    steps = isSftMerge ? 16 : 8;
     cfgScale = isSftMerge ? 4.0 : 1.0;
     lmTemp = 1.0;
     lmCfg = 1.8;
   } else if (input.qualityMode === 'focused') {
-    steps = isSftMerge ? 32 : 8;
+    steps = isSftMerge ? 20 : 8;
     cfgScale = isSftMerge ? 5.5 : 1.0;
-    lmTemp = 0.72;
+    lmTemp = 0.7;
     lmCfg = 2.3;
     sampler = isSftMerge ? 'heun' : 'ode';
   }
@@ -878,8 +879,9 @@ export async function generateMusicWithAi(
 
     const steps =
       input.qualityMode === 'focused' ? 28 : input.qualityMode === 'expressive' ? 20 : 24;
+    // DiffRhythm2 CFG Strength slider: min=1, max=10, step=0.5
     const cfg =
-      input.qualityMode === 'focused' ? 2.0 : input.qualityMode === 'expressive' ? 1.3 : 1.6;
+      input.qualityMode === 'focused' ? 2.0 : input.qualityMode === 'expressive' ? 1.5 : 1.5;
     const solver = input.qualityMode === 'focused' ? 'midpoint' : 'euler';
 
     // Exact 10-input array matching ASLP-lab/DiffRhythm2 fn_index=2 (state at index 1)
@@ -968,19 +970,21 @@ export async function generateMusicWithAi(
   }
 
   // Fallback: HeartMuLa 3B (now encoded at 192 kbps MP3)
+  // Clamped to mrfakename/HeartMuLa sliders: duration min=30 max=240 step=10, temperature step=0.1
   const lyrics = input.instrumental ? '[Instrumental]' : input.lyrics.trim();
-  const duration = Math.max(15, Math.min(180, Math.round(input.durationSeconds || 90)));
+  const rawDur = Math.max(30, Math.min(180, Math.round(input.durationSeconds || 90)));
+  const duration = Math.max(30, Math.min(180, Math.round(rawDur / 10) * 10));
   const tags = buildTagsString(rawPrompt, input.vocalLanguage, input.bpm, Boolean(input.instrumental));
 
   let temperature = 1.0;
   let topk = 50;
   let cfgScale = 1.5;
   if (input.qualityMode === 'expressive') {
-    temperature = 1.15;
+    temperature = 1.2;
     topk = 65;
     cfgScale = 1.3;
   } else if (input.qualityMode === 'focused') {
-    temperature = 0.85;
+    temperature = 0.9;
     topk = 40;
     cfgScale = 1.9;
   }
