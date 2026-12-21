@@ -43,12 +43,15 @@ import {
   type AudioTrack,
   type Podcast,
   type RadioChannel,
+  type SongReactionRecord,
+  type SongReactionValue,
   type TopFanRecord,
   type TrackVisibility,
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover, CreatorBadgeIcon, SongCoverArt } from './HexShieldArt';
 import { ShareButton } from './ShareButton';
+import { SongReactionButtons } from './SongReactionButtons';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 type ProfileSectionTab = 'songs' | 'radio_podcasts' | 'ads';
@@ -104,6 +107,8 @@ interface UserProfileModalProps {
   onPlaySong: (track: AudioTrack) => void;
   onOpenSongMenu?: (track: AudioTrack) => void;
   onRequestDeleteSong?: (track: AudioTrack) => void;
+  songReactions?: Record<string, SongReactionRecord>;
+  onReactToSong?: (track: AudioTrack, reaction: SongReactionValue) => void;
   onTuneInChannel: (channel: RadioChannel) => void;
   onToggleFavoriteChannel: (channel: RadioChannel) => void;
   onOpenChannelMenu?: (channel: RadioChannel) => void;
@@ -154,6 +159,8 @@ export function UserProfileModal({
   onPlaySong,
   onOpenSongMenu,
   onRequestDeleteSong,
+  songReactions = {},
+  onReactToSong,
   onTuneInChannel,
   onToggleFavoriteChannel,
   onOpenChannelMenu,
@@ -1701,6 +1708,14 @@ export function UserProfileModal({
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
+                        {onReactToSong && !track.isStarterDemo && (
+                          <SongReactionButtons
+                            track={track}
+                            myReaction={songReactions[track.id]?.reaction || null}
+                            onReact={onReactToSong}
+                            size="compact"
+                          />
+                        )}
                         <ShareButton type="song" id={track.id} itemName={track.title} compact />
                         <button
                           type="button"
@@ -1817,18 +1832,26 @@ export function UserProfileModal({
 
                           <div className="flex items-center gap-2 shrink-0">
                             <ShareButton type="radio" id={ch.id} itemName={ch.name} compact />
-                            <button
-                              type="button"
-                              onClick={() => onToggleFavoriteChannel(ch)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs cursor-pointer ${
-                                isFav
-                                  ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
-                                  : 'border-emerald-500/25 text-slate-300 hover:border-emerald-400'
-                              }`}
-                            >
-                              <Heart className={`w-3 h-3 ${isFav ? 'fill-emerald-400 text-emerald-400' : ''}`} />
-                              <span>{isFav ? 'Following' : 'Follow'}</span>
-                            </button>
+                            <div className="inline-flex items-center gap-1.5">
+                              <span
+                                className="text-xs font-mono font-semibold tabular-nums text-slate-300"
+                                title={`${(ch.followerCount ?? 0).toLocaleString()} likes`}
+                              >
+                                {(ch.followerCount ?? 0).toLocaleString()}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => onToggleFavoriteChannel(ch)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs cursor-pointer ${
+                                  isFav
+                                    ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                                    : 'border-emerald-500/25 text-slate-300 hover:border-emerald-400'
+                                }`}
+                              >
+                                <Heart className={`w-3 h-3 ${isFav ? 'fill-emerald-400 text-emerald-400' : ''}`} />
+                                <span>{isFav ? 'Following' : 'Follow'}</span>
+                              </button>
+                            </div>
                             <button
                               type="button"
                               onClick={() => onTuneInChannel(ch)}

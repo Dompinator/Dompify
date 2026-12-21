@@ -29,8 +29,10 @@ import {
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover, CreatorBadgeIcon } from './HexShieldArt';
+import { ContinueListeningStrip } from './ContinueListeningStrip';
 import { ShareButton } from './ShareButton';
 import { ProfileAvatarBubble } from './SidebarLayout';
+import type { ListenProgressRecord } from '../types/rds';
 
 type DiscoverCategory = 'radio' | 'users' | 'podcasts';
 
@@ -63,6 +65,9 @@ interface DiscoverViewProps {
   onCreateChannelClick: () => void;
   onOpenSongBrowser: () => void;
   onOpenAuth: () => void;
+  listenProgress?: ListenProgressRecord[];
+  onResumeProgress?: (item: ListenProgressRecord) => void;
+  onDismissProgress?: (itemId: string) => void;
 }
 
 export function DiscoverView({
@@ -89,6 +94,9 @@ export function DiscoverView({
   onCreateChannelClick,
   onOpenSongBrowser,
   onOpenAuth,
+  listenProgress = [],
+  onResumeProgress,
+  onDismissProgress,
 }: DiscoverViewProps) {
   const [category, setCategory] = useState<DiscoverCategory>('radio');
   const [searchQuery, setSearchQuery] = useState('');
@@ -227,6 +235,15 @@ export function DiscoverView({
       </section>
 
       {/* Discover Search Switcher: Radio | Users | Podcasts */}
+      {listenProgress.length > 0 && onResumeProgress && onDismissProgress && (
+        <ContinueListeningStrip
+          items={listenProgress}
+          onResume={onResumeProgress}
+          onDismiss={onDismissProgress}
+          compact
+        />
+      )}
+
       <section className="space-y-5">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-emerald-500/15 pb-4">
           <div className="flex items-center gap-1 p-1 rounded-lg bg-[#0C1411] border border-emerald-500/20 w-fit">
@@ -431,20 +448,28 @@ export function DiscoverView({
 
                     <div className="flex items-center gap-2 shrink-0">
                       <ShareButton type="radio" id={ch.id} itemName={ch.name} compact />
-                      <button
-                        type="button"
-                        onClick={() => onToggleFavorite(ch)}
-                        aria-label={isFavorite ? `Unfollow ${ch.name}` : `Follow ${ch.name}`}
-                        title={isFavorite ? 'Following (Pinned at top)' : 'Follow Favorite Radio'}
-                        className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${
-                          isFavorite
-                            ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
-                            : 'border-emerald-500/20 bg-[#0A1310] text-slate-300 hover:border-emerald-400/50 hover:text-white'
-                        }`}
-                      >
-                        <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-emerald-400 text-emerald-400' : ''}`} />
-                        <span>{isFavorite ? 'Following' : 'Follow'}</span>
-                      </button>
+                      <div className="inline-flex items-center gap-1.5">
+                        <span
+                          className="text-xs font-mono font-semibold tabular-nums text-slate-300"
+                          title={`${(ch.followerCount ?? 0).toLocaleString()} likes`}
+                        >
+                          {(ch.followerCount ?? 0).toLocaleString()}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onToggleFavorite(ch)}
+                          aria-label={isFavorite ? `Unfollow ${ch.name}` : `Follow ${ch.name}`}
+                          title={isFavorite ? 'Following (Pinned at top)' : 'Follow Favorite Radio'}
+                          className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${
+                            isFavorite
+                              ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                              : 'border-emerald-500/20 bg-[#0A1310] text-slate-300 hover:border-emerald-400/50 hover:text-white'
+                          }`}
+                        >
+                          <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-emerald-400 text-emerald-400' : ''}`} />
+                          <span>{isFavorite ? 'Following' : 'Follow'}</span>
+                        </button>
+                      </div>
 
                       <button
                         type="button"

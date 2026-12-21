@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Compass,
   Crown,
+  Library,
   Megaphone,
   Menu,
   Music,
@@ -15,7 +16,7 @@ import {
 import type { UserProfile } from '../types/rds';
 import { CreatorBadgeIcon, DompifyLogo } from './HexShieldArt';
 
-export type AppSection = 'discover' | 'leaderboard' | 'song_browser' | 'my_channels' | 'ad_menu';
+export type AppSection = 'discover' | 'leaderboard' | 'song_browser' | 'library' | 'my_channels' | 'ad_menu';
 
 interface SidebarLayoutProps {
   activeSection: AppSection;
@@ -80,6 +81,7 @@ export function SidebarLayout({
     { id: 'discover', label: 'Discover', icon: <Compass className="w-4 h-4" /> },
     { id: 'leaderboard', label: 'Leaderboard', icon: <Trophy className="w-4 h-4" /> },
     { id: 'song_browser', label: 'Song Browser', icon: <Music className="w-4 h-4" /> },
+    { id: 'library', label: 'My Library', icon: <Library className="w-4 h-4" /> },
     { id: 'my_channels', label: 'My Channels', icon: <Radio className="w-4 h-4" /> },
     { id: 'ad_menu', label: 'Ad Menu', icon: <Megaphone className="w-4 h-4" /> },
   ];

@@ -112,7 +112,7 @@ service cloud.firestore {
           'id', 'ownerId', 'ownerName', 'name', 'tagline', 'genre', 'frequency',
           'coverType', 'coverImageURL', 'isPublic', 'layoutPattern', 'songSourceMode',
           'adsActive', 'adBreakSeconds', 'adSelectionMode', 'selectedAdIds',
-          'activeListeners', 'totalPlays', 'songCount', 'talkCount',
+          'activeListeners', 'totalPlays', 'followerCount', 'songCount', 'talkCount',
           'introEnabled', 'introId', 'introTitle', 'introFileName', 'introMimeType',
           'introDurationSeconds', 'introChunkCount', 'createdAt', 'updatedAt'
         ])
@@ -155,6 +155,7 @@ service cloud.firestore {
         && data.activeListeners >= 0
         && data.totalPlays is int
         && data.totalPlays >= 0
+        && (!('followerCount' in data) || (data.followerCount is int && data.followerCount >= 0))
         && data.songCount is int
         && data.songCount >= 0
         && data.talkCount is int
@@ -181,7 +182,7 @@ service cloud.firestore {
           'id', 'ownerId', 'ownerName', 'channelId', 'channelName', 'channelIsPublic',
           'kind', 'title', 'artistOrHost', 'fileName', 'mimeType', 'fileSizeBytes',
           'durationSeconds', 'visibility', 'storageMode', 'chunkCount', 'synthPresetId',
-          'coverImageURL', 'playCount', 'recentStreamsByDay', 'createdAt', 'updatedAt'
+          'coverImageURL', 'playCount', 'likeCount', 'dislikeCount', 'lyrics', 'recentStreamsByDay', 'createdAt', 'updatedAt'
         ])
         && data.id is string
         && data.id == trackId
@@ -229,6 +230,9 @@ service cloud.firestore {
         && (!('coverImageURL' in data) || (data.coverImageURL is string && data.coverImageURL.size() <= 150000))
         && data.playCount is int
         && data.playCount >= 0
+        && (!('likeCount' in data) || (data.likeCount is int && data.likeCount >= 0))
+        && (!('dislikeCount' in data) || (data.dislikeCount is int && data.dislikeCount >= 0))
+        && (!('lyrics' in data) || (data.lyrics is string && data.lyrics.size() <= 20000))
         && (!('recentStreamsByDay' in data) || (data.recentStreamsByDay is map && data.recentStreamsByDay.size() <= 14))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -568,6 +572,72 @@ service cloud.firestore {
       && data.isPublic is bool
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
+    }
+
+    function isValidSongReaction(data, userId, trackId) {
+      return data.keys().hasAll(['trackId', 'userId', 'reaction', 'updatedAt'])
+        && data.keys().hasOnly(['trackId', 'userId', 'reaction', 'updatedAt'])
+        && data.trackId is string
+        && data.trackId == trackId
+        && data.userId is string
+        && data.userId == userId
+        && data.reaction is string
+        && data.reaction in ['like', 'dislike']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidListenProgress(data, userId, itemId) {
+      return data.keys().hasAll([
+          'itemId', 'userId', 'itemType', 'title', 'positionSeconds', 'durationSeconds', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'itemId', 'userId', 'itemType', 'title', 'subtitle', 'podcastId', 'episodeNumber',
+          'coverImageURL', 'positionSeconds', 'durationSeconds', 'updatedAt'
+        ])
+        && data.itemId is string
+        && data.itemId == itemId
+        && data.userId is string
+        && data.userId == userId
+        && data.itemType is string
+        && data.itemType in ['song', 'podcast_episode']
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 120))
+        && (!('podcastId' in data) || (data.podcastId is string && data.podcastId.size() <= 128))
+        && (!('episodeNumber' in data) || (data.episodeNumber is int && data.episodeNumber >= 0))
+        && (!('coverImageURL' in data) || (data.coverImageURL is string && data.coverImageURL.size() <= 150000))
+        && data.positionSeconds is number
+        && data.positionSeconds >= 0
+        && data.durationSeconds is number
+        && data.durationSeconds > 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPlaylist(data, playlistId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'title', 'trackIds', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerName', 'title', 'description', 'coverImageURL', 'trackIds', 'isPublic', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string
+        && data.id == playlistId
+        && isValidId(data.ownerId)
+        && data.ownerName is string
+        && data.ownerName.size() >= 1
+        && data.ownerName.size() <= 80
+        && data.title is string
+        && data.title.size() >= 2
+        && data.title.size() <= 80
+        && (!('description' in data) || (data.description is string && data.description.size() <= 300))
+        && (!('coverImageURL' in data) || (data.coverImageURL is string && data.coverImageURL.size() <= 150000))
+        && data.trackIds is list
+        && data.trackIds.size() <= 200
+        && (data.trackIds.size() == 0 || data.trackIds[0] is string)
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isValidSongRequest(data, channelId, requestId) {
@@ -929,6 +999,33 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(channelId) && (isOwner(userId) || isDompinator());
       }
 
+      // User Song Like / Dislike Reactions
+      match /songReactions/{trackId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(trackId) && isOwner(userId);
+        allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+        allow create, update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(trackId)
+          && isOwner(userId)
+          && isNotBanned()
+          && isValidSongReaction(incoming(), userId, trackId)
+          && incoming().updatedAt == request.time;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(trackId) && (isOwner(userId) || isDompinator());
+      }
+
+      // User Continue Listening Progress (auto-resume timestamps)
+      match /listenProgress/{itemId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+        allow create, update: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(itemId)
+          && isOwner(userId)
+          && isValidListenProgress(incoming(), userId, itemId)
+          && incoming().updatedAt == request.time;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(itemId) && (isOwner(userId) || isDompinator());
+      }
+
       // User Moderation Warnings (persistent until closed by the warned user)
       match /warnings/{warningId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(warningId) && (isOwner(userId) || isDompinator());
@@ -1015,6 +1112,7 @@ service cloud.firestore {
         && isNotBanned()
         && isValidChannel(incoming(), channelId)
         && (!('adBreakSeconds' in incoming()) || incoming().adBreakSeconds in [60, 180, 300])
+        && (!('followerCount' in incoming()) || incoming().followerCount == 0)
         && incoming().ownerId == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
@@ -1052,6 +1150,16 @@ service cloud.firestore {
               && incoming().totalPlays >= existing().totalPlays
               && incoming().totalPlays <= existing().totalPlays + 1
               && incoming().activeListeners >= 0)
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['followerCount', 'updatedAt'])
+              && isNotBanned()
+              && (existing().isPublic == true || isOwner(existing().ownerId) || isDompinator())
+              && (
+                (incoming().followerCount == existing().get('followerCount', 0) + 1
+                  && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/favorites/$(channelId)))
+                || (incoming().followerCount == existing().get('followerCount', 0) - 1
+                  && incoming().followerCount >= 0
+                  && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/favorites/$(channelId)))
+              ))
         );
       allow delete: if isSignedIn()
         && isValidId(channelId)
@@ -1453,6 +1561,8 @@ service cloud.firestore {
         && isValidId(trackId)
         && isNotBanned()
         && isValidTrack(incoming(), trackId)
+        && (!('likeCount' in incoming()) || incoming().likeCount == 0)
+        && (!('dislikeCount' in incoming()) || incoming().dislikeCount == 0)
         && (incoming().kind != 'song' || incoming().durationSeconds > 60)
         && (!incoming().fileName.lower().matches('^.*\\.wav$') || (incoming().kind == 'talk' && incoming().durationSeconds > 0 && incoming().durationSeconds < 20))
         && incoming().ownerId == request.auth.uid
@@ -1476,7 +1586,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artistOrHost', 'visibility', 'channelIsPublic', 'coverImageURL', 'durationSeconds', 'updatedAt'])
+          (incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artistOrHost', 'visibility', 'channelIsPublic', 'coverImageURL', 'lyrics', 'durationSeconds', 'updatedAt'])
             && (isDompinator() || (isOwner(existing().ownerId) && isNotBanned())))
           || (incoming().diff(existing()).affectedKeys().hasOnly(['playCount', 'recentStreamsByDay', 'updatedAt'])
               && incoming().playCount == 0
@@ -1486,6 +1596,40 @@ service cloud.firestore {
               && (existing().visibility == 'public' || existing().channelIsPublic == true)
               && !isOwner(existing().ownerId)
               && incoming().playCount == existing().playCount + 1)
+          || (incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'dislikeCount', 'updatedAt'])
+              && isNotBanned()
+              && (existing().visibility == 'public' || existing().channelIsPublic == true || isOwner(existing().ownerId) || isDompinator())
+              && incoming().get('likeCount', 0) >= 0
+              && incoming().get('dislikeCount', 0) >= 0
+              && (
+                (
+                  !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/songReactions/$(trackId))
+                  && (
+                    (incoming().get('likeCount', 0) == existing().get('likeCount', 0) - 1
+                      && incoming().get('dislikeCount', 0) == existing().get('dislikeCount', 0))
+                    || (incoming().get('dislikeCount', 0) == existing().get('dislikeCount', 0) - 1
+                      && incoming().get('likeCount', 0) == existing().get('likeCount', 0))
+                  )
+                )
+                || (
+                  existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/songReactions/$(trackId))
+                  && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/songReactions/$(trackId)).data.reaction == 'like'
+                  && incoming().get('likeCount', 0) == existing().get('likeCount', 0) + 1
+                  && (
+                    incoming().get('dislikeCount', 0) == existing().get('dislikeCount', 0)
+                    || incoming().get('dislikeCount', 0) == existing().get('dislikeCount', 0) - 1
+                  )
+                )
+                || (
+                  existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/songReactions/$(trackId))
+                  && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)/songReactions/$(trackId)).data.reaction == 'dislike'
+                  && incoming().get('dislikeCount', 0) == existing().get('dislikeCount', 0) + 1
+                  && (
+                    incoming().get('likeCount', 0) == existing().get('likeCount', 0)
+                    || incoming().get('likeCount', 0) == existing().get('likeCount', 0) - 1
+                  )
+                )
+              ))
         );
       allow delete: if isSignedIn()
         && isValidId(trackId)
@@ -1659,6 +1803,38 @@ service cloud.firestore {
         ]);
       allow delete: if isSignedIn()
         && isValidId(albumId)
+        && (isOwner(existing().ownerId) || isDompinator());
+    }
+
+    // Personal User Playlists (no 4-song minimum; supports public share links)
+    match /playlists/{playlistId} {
+      allow get: if isValidId(playlistId) && (
+        existing().isPublic == true
+        || (isSignedIn() && existing().ownerId == request.auth.uid)
+        || isDompinator()
+      );
+      allow list: if resource.data.isPublic == true
+        || (isSignedIn() && resource.data.ownerId == request.auth.uid)
+        || isDompinator();
+      allow create: if isSignedIn()
+        && isNotBanned()
+        && isValidId(playlistId)
+        && isValidUserPlaylist(incoming(), playlistId)
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(playlistId)
+        && isValidUserPlaylist(incoming(), playlistId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isDompinator() || (isOwner(existing().ownerId) && isNotBanned()))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'coverImageURL', 'trackIds', 'isPublic', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn()
+        && isValidId(playlistId)
         && (isOwner(existing().ownerId) || isDompinator());
     }
 

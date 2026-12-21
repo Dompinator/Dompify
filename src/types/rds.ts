@@ -205,6 +205,7 @@ export interface RadioChannel {
   selectedAdIds?: string[];
   activeListeners: number;
   totalPlays: number;
+  followerCount?: number;
   songCount: number;
   talkCount: number;
   introEnabled?: boolean;
@@ -353,11 +354,16 @@ export interface AudioTrack {
   synthPresetId?: string;
   coverImageURL?: string;
   playCount: number;
+  likeCount?: number;
+  dislikeCount?: number;
+  lyrics?: string;
   recentStreamsByDay?: Record<string, number>;
   isStarterDemo?: boolean;
   createdAtMs: number;
   updatedAtMs: number;
 }
+
+export const MAX_TRACK_LYRICS_LENGTH = 20000;
 
 export interface PlaylistItem {
   id: string;
@@ -536,5 +542,43 @@ export interface UserTasteProfile {
   userId: string;
   vectorHashes: Record<string, number>;
   hasData: boolean;
+  updatedAtMs: number;
+}
+
+export type SongReactionValue = 'like' | 'dislike';
+
+export interface SongReactionRecord {
+  trackId: string;
+  userId: string;
+  reaction: SongReactionValue;
+  updatedAtMs: number;
+}
+
+export type ListenProgressItemType = 'song' | 'podcast_episode';
+
+export interface ListenProgressRecord {
+  itemId: string;
+  userId: string;
+  itemType: ListenProgressItemType;
+  title: string;
+  subtitle?: string;
+  podcastId?: string;
+  episodeNumber?: number;
+  coverImageURL?: string;
+  positionSeconds: number;
+  durationSeconds: number;
+  updatedAtMs: number;
+}
+
+export interface UserPlaylist {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  title: string;
+  description?: string;
+  coverImageURL?: string;
+  trackIds: string[];
+  isPublic: boolean;
+  createdAtMs: number;
   updatedAtMs: number;
 }

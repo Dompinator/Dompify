@@ -1,10 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { Camera, Check, Crown, Globe, Lock, Play, Trash2, X } from 'lucide-react';
+import {
+  AlignLeft,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Crown,
+  Globe,
+  Lock,
+  Play,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { formatDuration } from '../lib/cooldowns';
 import { compressSquareImageToDataUrl } from '../services/rdsService';
-import type { AudioTrack, TrackVisibility, UserProfile } from '../types/rds';
+import {
+  MAX_TRACK_LYRICS_LENGTH,
+  type AudioTrack,
+  type SongReactionValue,
+  type TrackVisibility,
+  type UserPlaylist,
+  type UserProfile,
+} from '../types/rds';
+import { AddToPlaylistMenu } from './AddToPlaylistMenu';
 import { CreatorBadgeIcon, SongCoverArt } from './HexShieldArt';
 import { ShareButton } from './ShareButton';
+import { SongReactionButtons } from './SongReactionButtons';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 interface SongDetailModalProps {
@@ -12,6 +33,13 @@ interface SongDetailModalProps {
   creatorProfile: UserProfile | null;
   isOwner: boolean;
   viewerIsDompinator?: boolean;
+  isSignedIn?: boolean;
+  myReaction?: SongReactionValue | null;
+  playlists?: UserPlaylist[];
+  onReactToSong?: (track: AudioTrack, reaction: SongReactionValue) => void;
+  onRequireAuth?: () => void;
+  onAddToPlaylist?: (playlist: UserPlaylist, trackId: string) => Promise<void>;
+  onCreatePlaylistWithTrack?: (title: string, trackId: string) => Promise<void>;
   onClose: () => void;
   onOpenCreatorProfile: (creatorId: string) => void;
   onPlayAudio: (track: AudioTrack) => void;
@@ -23,6 +51,7 @@ interface SongDetailModalProps {
       artistOrHost: string;
       visibility: TrackVisibility;
       coverImageURL?: string;
+      lyrics?: string;
     }
   ) => Promise<void>;
 }
@@ -32,6 +61,13 @@ export function SongDetailModal({
   creatorProfile,
   isOwner,
   viewerIsDompinator = false,
+  isSignedIn = false,
+  myReaction = null,
+  playlists = [],
+  onReactToSong,
+  onRequireAuth,
+  onAddToPlaylist,
+  onCreatePlaylistWithTrack,
   onClose,
   onOpenCreatorProfile,
   onPlayAudio,
@@ -42,6 +78,8 @@ export function SongDetailModal({
   const [artist, setArtist] = useState('');
   const [visibility, setVisibility] = useState<TrackVisibility>('public');
   const [coverDraft, setCoverDraft] = useState<string | undefined>(undefined);
+  const [lyricsDraft, setLyricsDraft] = useState('');
+  const [lyricsExpanded, setLyricsExpanded] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
@@ -52,9 +90,11 @@ export function SongDetailModal({
     setArtist(track.artistOrHost);
     setVisibility(track.visibility);
     setCoverDraft(track.coverImageURL);
+    setLyricsDraft(track.lyrics || '');
+    setLyricsExpanded(true);
     setErrorMsg(null);
     setSavedMsg(null);
-  }, [track]);
+  }, [track?.id]);
 
   if (!track) return null;
 
@@ -89,6 +129,7 @@ export function SongDetailModal({
         artistOrHost: artist.trim() || creatorName,
         visibility: track.kind === 'talk' ? 'channel_only' : visibility,
         coverImageURL: coverDraft ?? '',
+        ...(track.kind === 'song' ? { lyrics: lyricsDraft.trim().slice(0, MAX_TRACK_LYRICS_LENGTH) } : {}),
       });
       setSavedMsg('Changes saved.');
     } catch (err) {
@@ -105,7 +146,7 @@ export function SongDetailModal({
       aria-label={track.title}
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
     >
-      <div className="rds-emerald-surface rounded-2xl max-w-lg w-full p-6 space-y-5 my-8 relative">
+      <div className="rds-emerald-surface rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 my-4 relative">
         <button
           type="button"
           onClick={onClose}
@@ -209,6 +250,65 @@ export function SongDetailModal({
           </div>
         </div>
 
+        {/* Song Like / Dislike & Add to Playlist */}
+        {track.kind === 'song' && !track.isStarterDemo && (onReactToSong || onAddToPlaylist) && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-emerald-500/15 bg-[#080E0C] px-4 py-2.5">
+            {onReactToSong ? (
+              <SongReactionButtons
+                track={track}
+                myReaction={myReaction}
+                onReact={onReactToSong}
+                size="default"
+              />
+            ) : (
+              <div />
+            )}
+            {onAddToPlaylist && onCreatePlaylistWithTrack && onRequireAuth && (
+              <AddToPlaylistMenu
+                track={track}
+                playlists={playlists}
+                isSignedIn={isSignedIn}
+                onRequireAuth={onRequireAuth}
+                onAddToPlaylist={onAddToPlaylist}
+                onCreatePlaylistWithTrack={onCreatePlaylistWithTrack}
+                compact={false}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Song Lyrics Viewer */}
+        {track.kind === 'song' && track.lyrics && track.lyrics.trim().length > 0 && (
+          <div className="rounded-xl border border-emerald-500/20 bg-[#080E0C] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setLyricsExpanded((v) => !v)}
+              className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left hover:bg-emerald-500/5 transition cursor-pointer"
+              aria-expanded={lyricsExpanded}
+            >
+              <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
+                <AlignLeft className="w-4 h-4 text-emerald-400" />
+                <span>Lyrics</span>
+              </span>
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300">
+                <span>{lyricsExpanded ? 'Hide' : 'Show'}</span>
+                {lyricsExpanded ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </span>
+            </button>
+            {lyricsExpanded && (
+              <div className="px-4 pb-4 pt-1 border-t border-emerald-500/10 max-h-64 overflow-y-auto">
+                <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-200 font-normal">
+                  {track.lyrics}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Owner Quick Edit Controls */}
         {isOwner && !track.isStarterDemo && (
           <form
@@ -286,28 +386,61 @@ export function SongDetailModal({
             </div>
 
             {track.kind === 'song' && (
-              <div className="flex items-center gap-4 text-xs text-slate-300">
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="song_detail_vis"
-                    checked={visibility === 'public'}
-                    onChange={() => setVisibility('public')}
-                    className="accent-emerald-400"
+              <>
+                <div className="flex items-center gap-4 text-xs text-slate-300">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="song_detail_vis"
+                      checked={visibility === 'public'}
+                      onChange={() => setVisibility('public')}
+                      className="accent-emerald-400"
+                    />
+                    <span>Public (Song Browser)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="song_detail_vis"
+                      checked={visibility === 'channel_only'}
+                      onChange={() => setVisibility('channel_only')}
+                      className="accent-emerald-400"
+                    />
+                    <span>Private</span>
+                  </label>
+                </div>
+
+                <label className="space-y-1.5 block">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                      <AlignLeft className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Lyrics</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                        {lyricsDraft.length.toLocaleString()} / {MAX_TRACK_LYRICS_LENGTH.toLocaleString()}
+                      </span>
+                      {lyricsDraft.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setLyricsDraft('')}
+                          className="text-[10px] text-red-300 hover:text-red-200 hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <textarea
+                    rows={6}
+                    maxLength={MAX_TRACK_LYRICS_LENGTH}
+                    value={lyricsDraft}
+                    onChange={(e) => setLyricsDraft(e.target.value)}
+                    placeholder="Paste or type your song lyrics here..."
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B1210] border border-emerald-500/20 text-xs leading-relaxed text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400 resize-y"
                   />
-                  <span>Public (Song Browser)</span>
                 </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="song_detail_vis"
-                    checked={visibility === 'channel_only'}
-                    onChange={() => setVisibility('channel_only')}
-                    className="accent-emerald-400"
-                  />
-                  <span>Private</span>
-                </label>
-              </div>
+              </>
             )}
 
             <div className="flex justify-end">

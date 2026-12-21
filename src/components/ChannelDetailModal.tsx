@@ -245,18 +245,26 @@ export function ChannelDetailModal({
               </button>
             )}
             {onToggleFavorite && (
-              <button
-                type="button"
-                onClick={() => onToggleFavorite(channel)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
-                  isFavorite
-                    ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
-                    : 'border-emerald-500/25 bg-[#0B1210] text-slate-300 hover:border-emerald-400'
-                }`}
-              >
-                <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-emerald-400 text-emerald-400' : ''}`} />
-                <span>{isFavorite ? 'Following' : 'Follow'}</span>
-              </button>
+              <div className="inline-flex items-center gap-1.5">
+                <span
+                  className="text-xs font-mono font-semibold tabular-nums text-slate-300"
+                  title={`${(channel.followerCount ?? 0).toLocaleString()} likes`}
+                >
+                  {(channel.followerCount ?? 0).toLocaleString()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onToggleFavorite(channel)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                    isFavorite
+                      ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                      : 'border-emerald-500/25 bg-[#0B1210] text-slate-300 hover:border-emerald-400'
+                  }`}
+                >
+                  <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-emerald-400 text-emerald-400' : ''}`} />
+                  <span>{isFavorite ? 'Following' : 'Follow'}</span>
+                </button>
+              </div>
             )}
             <button
               type="button"

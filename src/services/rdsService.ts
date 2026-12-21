@@ -16,6 +16,7 @@ import {
   increment,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -65,18 +66,23 @@ import {
   type CoverType,
   type LiveBroadcastChunk,
   type LiveChatMessage,
+  type ListenProgressItemType,
+  type ListenProgressRecord,
   type PatternBlock,
   type PlanTier,
   type PlaylistItem,
   type Podcast,
   type PodcastEpisode,
   type RadioChannel,
+  type SongReactionRecord,
+  type SongReactionValue,
   type SongRequestStatus,
   type SongRequestVote,
   type SongSourceMode,
   type TopFanRecord,
   type TrackKind,
   type TrackVisibility,
+  type UserPlaylist,
   type UserProfile,
   type UserTasteProfile,
   type UserWarning,
@@ -456,6 +462,7 @@ function mapChannelDoc(id: string, d: Record<string, unknown>): RadioChannel {
       : [],
     activeListeners: Number(d.activeListeners || 0),
     totalPlays: Number(d.totalPlays || 0),
+    followerCount: Math.max(0, Number(d.followerCount || 0)),
     songCount: Number(d.songCount || 0),
     talkCount: Number(d.talkCount || 0),
     introEnabled: Boolean(d.introEnabled),
@@ -493,6 +500,9 @@ function mapTrackDoc(id: string, d: Record<string, unknown>): AudioTrack {
     synthPresetId: d.synthPresetId ? String(d.synthPresetId) : undefined,
     coverImageURL: d.coverImageURL ? String(d.coverImageURL) : undefined,
     playCount: Number(d.playCount || 0),
+    likeCount: Math.max(0, Number(d.likeCount || 0)),
+    dislikeCount: Math.max(0, Number(d.dislikeCount || 0)),
+    lyrics: typeof d.lyrics === 'string' && d.lyrics.length > 0 ? d.lyrics : undefined,
     recentStreamsByDay: pruneRecentStreamsMap(
       (d.recentStreamsByDay as Record<string, number> | undefined) || undefined
     ),
@@ -1239,6 +1249,7 @@ export async function updateTrackDetails(
     artistOrHost: string;
     visibility: TrackVisibility;
     coverImageURL?: string;
+    lyrics?: string;
   }
 ): Promise<void> {
   const effectiveVisibility: TrackVisibility =
@@ -1246,6 +1257,8 @@ export async function updateTrackDetails(
   const path = `tracks/${track.id}`;
   const actorIsAdmin = isDompinatorAccount(null, auth.currentUser);
   try {
+    const cleanLyrics =
+      updates.lyrics !== undefined ? updates.lyrics.trim().slice(0, 20000) : undefined;
     await updateDoc(doc(db, 'tracks', track.id), {
       title: updates.title.trim().slice(0, 100),
       artistOrHost: updates.artistOrHost.trim().slice(0, 80),
@@ -1253,6 +1266,7 @@ export async function updateTrackDetails(
       ...(updates.coverImageURL !== undefined
         ? { coverImageURL: updates.coverImageURL.slice(0, 149000) }
         : {}),
+      ...(cleanLyrics !== undefined && track.kind === 'song' ? { lyrics: cleanLyrics } : {}),
       updatedAt: serverTimestamp(),
     });
 
@@ -2976,21 +2990,56 @@ export async function setFavoriteChannel(
   uid: string,
   channelId: string,
   isFavorite: boolean
-): Promise<void> {
+): Promise<number | null> {
   const path = `users/${uid}/favorites/${channelId}`;
   try {
-    const ref = doc(db, 'users', uid, 'favorites', channelId);
-    if (isFavorite) {
-      await setDoc(ref, {
-        channelId,
-        userId: uid,
-        createdAt: serverTimestamp(),
-      });
-    } else {
-      await deleteDoc(ref);
-    }
+    const favRef = doc(db, 'users', uid, 'favorites', channelId);
+    const chanRef = doc(db, 'channels', channelId);
+    let updatedFollowerCount: number | null = null;
+    await runTransaction(db, async (tx) => {
+      const [favSnap, chanSnap] = await Promise.all([tx.get(favRef), tx.get(chanRef)]);
+      const alreadyFav = favSnap.exists();
+      const hasChannel = chanSnap.exists();
+      const currentCount = hasChannel ? Math.max(0, Number(chanSnap.data().followerCount || 0)) : 0;
+
+      if (isFavorite) {
+        if (!alreadyFav) {
+          tx.set(favRef, {
+            channelId,
+            userId: uid,
+            createdAt: serverTimestamp(),
+          });
+          if (hasChannel) {
+            updatedFollowerCount = currentCount + 1;
+            tx.update(chanRef, {
+              followerCount: updatedFollowerCount,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } else if (hasChannel) {
+          updatedFollowerCount = currentCount;
+        }
+      } else {
+        if (alreadyFav) {
+          tx.delete(favRef);
+          if (hasChannel && currentCount > 0) {
+            updatedFollowerCount = currentCount - 1;
+            tx.update(chanRef, {
+              followerCount: updatedFollowerCount,
+              updatedAt: serverTimestamp(),
+            });
+          } else if (hasChannel) {
+            updatedFollowerCount = 0;
+          }
+        } else if (hasChannel) {
+          updatedFollowerCount = currentCount;
+        }
+      }
+    });
+    return updatedFollowerCount;
   } catch (error) {
     handleFirestoreError(error, isFavorite ? OperationType.CREATE : OperationType.DELETE, path);
+    return null;
   }
 }
 
@@ -4483,5 +4532,432 @@ export async function fetchPodcastById(podcastId: string): Promise<Podcast | nul
     return null;
   }
 }
+
+// ---------- Song Likes & Dislikes ----------
+
+export function subscribeMySongReactions(
+  uid: string,
+  onData: (reactions: Record<string, SongReactionRecord>) => void
+): Unsubscribe {
+  const path = `users/${uid}/songReactions`;
+  const q = query(collection(db, 'users', uid, 'songReactions'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const map: Record<string, SongReactionRecord> = {};
+      snap.docs.forEach((docSnap) => {
+        const d = docSnap.data();
+        const rx = d.reaction === 'like' || d.reaction === 'dislike' ? d.reaction : null;
+        if (!rx) return;
+        map[docSnap.id] = {
+          trackId: String(d.trackId || docSnap.id),
+          userId: String(d.userId || uid),
+          reaction: rx,
+          updatedAtMs: tsToMs(d.updatedAt),
+        };
+      });
+      onData(map);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function setSongReaction(
+  uid: string,
+  trackId: string,
+  nextReaction: SongReactionValue | null
+): Promise<{ likeCount: number; dislikeCount: number; reaction: SongReactionValue | null } | null> {
+  const cleanTrackId = trackId.trim();
+  if (!VALID_DOC_ID_RE.test(cleanTrackId)) return null;
+  const reactionPath = `users/${uid}/songReactions/${cleanTrackId}`;
+  try {
+    const reactionRef = doc(db, 'users', uid, 'songReactions', cleanTrackId);
+    const trackRef = doc(db, 'tracks', cleanTrackId);
+    let result: { likeCount: number; dislikeCount: number; reaction: SongReactionValue | null } | null = null;
+    await runTransaction(db, async (tx) => {
+      const [reactionSnap, trackSnap] = await Promise.all([tx.get(reactionRef), tx.get(trackRef)]);
+      if (!trackSnap.exists()) {
+        return;
+      }
+      const prevRaw = reactionSnap.exists() ? reactionSnap.data().reaction : null;
+      const prevReaction: SongReactionValue | null =
+        prevRaw === 'like' || prevRaw === 'dislike' ? prevRaw : null;
+
+      let likeCount = Math.max(0, Number(trackSnap.data().likeCount || 0));
+      let dislikeCount = Math.max(0, Number(trackSnap.data().dislikeCount || 0));
+
+      if (prevReaction === nextReaction) {
+        result = { likeCount, dislikeCount, reaction: prevReaction };
+        return;
+      }
+
+      if (nextReaction === null) {
+        tx.delete(reactionRef);
+        let shouldUpdateTrack = false;
+        if (prevReaction === 'like' && likeCount > 0) {
+          likeCount -= 1;
+          shouldUpdateTrack = true;
+        } else if (prevReaction === 'dislike' && dislikeCount > 0) {
+          dislikeCount -= 1;
+          shouldUpdateTrack = true;
+        }
+        if (shouldUpdateTrack) {
+          tx.update(trackRef, {
+            likeCount,
+            dislikeCount,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        result = { likeCount, dislikeCount, reaction: null };
+        return;
+      }
+
+      if (nextReaction === 'like') {
+        likeCount += 1;
+        if (prevReaction === 'dislike' && dislikeCount > 0) {
+          dislikeCount -= 1;
+        }
+      } else {
+        dislikeCount += 1;
+        if (prevReaction === 'like' && likeCount > 0) {
+          likeCount -= 1;
+        }
+      }
+
+      tx.set(reactionRef, {
+        trackId: cleanTrackId,
+        userId: uid,
+        reaction: nextReaction,
+        updatedAt: serverTimestamp(),
+      });
+      tx.update(trackRef, {
+        likeCount,
+        dislikeCount,
+        updatedAt: serverTimestamp(),
+      });
+      result = { likeCount, dislikeCount, reaction: nextReaction };
+    });
+    return result;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, reactionPath);
+    return null;
+  }
+}
+
+// ---------- Continue Listening & Auto-Resume ----------
+
+function listenProgressStorageKey(uid?: string | null): string {
+  return `dompify_listen_progress_v1_${uid && uid.trim() ? uid.trim() : 'guest'}`;
+}
+
+export function loadLocalListenProgress(uid?: string | null): ListenProgressRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(listenProgressStorageKey(uid));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is ListenProgressRecord =>
+          Boolean(item) &&
+          typeof item.itemId === 'string' &&
+          (item.itemType === 'song' || item.itemType === 'podcast_episode') &&
+          typeof item.positionSeconds === 'number' &&
+          typeof item.durationSeconds === 'number' &&
+          item.durationSeconds > 0
+      )
+      .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))
+      .slice(0, 30);
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalListenProgress(
+  uid: string | null | undefined,
+  records: ListenProgressRecord[]
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmed = [...records]
+      .sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0))
+      .slice(0, 30);
+    window.localStorage.setItem(listenProgressStorageKey(uid), JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function subscribeMyListenProgress(
+  uid: string,
+  onData: (records: ListenProgressRecord[]) => void
+): Unsubscribe {
+  const path = `users/${uid}/listenProgress`;
+  const q = query(collection(db, 'users', uid, 'listenProgress'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: ListenProgressRecord[] = snap.docs
+        .map((docSnap) => {
+          const d = docSnap.data();
+          const itemType: ListenProgressItemType =
+            d.itemType === 'podcast_episode' ? 'podcast_episode' : 'song';
+          return {
+            itemId: String(d.itemId || docSnap.id),
+            userId: String(d.userId || uid),
+            itemType,
+            title: String(d.title || 'Untitled'),
+            subtitle: d.subtitle ? String(d.subtitle) : undefined,
+            podcastId: d.podcastId ? String(d.podcastId) : undefined,
+            episodeNumber:
+              d.episodeNumber !== undefined ? Number(d.episodeNumber) : undefined,
+            coverImageURL: d.coverImageURL ? String(d.coverImageURL) : undefined,
+            positionSeconds: Math.max(0, Number(d.positionSeconds || 0)),
+            durationSeconds: Math.max(1, Number(d.durationSeconds || 1)),
+            updatedAtMs: tsToMs(d.updatedAt),
+          };
+        })
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+        .slice(0, 30);
+      saveLocalListenProgress(uid, list);
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function saveListenProgress(
+  uid: string,
+  record: Omit<ListenProgressRecord, 'userId' | 'updatedAtMs'>
+): Promise<void> {
+  const cleanItemId = record.itemId.trim();
+  if (!VALID_DOC_ID_RE.test(cleanItemId)) return;
+  if (!Number.isFinite(record.durationSeconds) || record.durationSeconds <= 0) return;
+  const clampedPos = Math.max(0, Math.min(record.durationSeconds, Number(record.positionSeconds || 0)));
+  const path = `users/${uid}/listenProgress/${cleanItemId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      itemId: cleanItemId,
+      userId: uid,
+      itemType: record.itemType,
+      title: record.title.trim().slice(0, 120) || 'Untitled',
+      positionSeconds: Math.round(clampedPos * 10) / 10,
+      durationSeconds: Math.round(record.durationSeconds * 10) / 10,
+      updatedAt: serverTimestamp(),
+    };
+    if (record.subtitle?.trim()) {
+      payload.subtitle = record.subtitle.trim().slice(0, 120);
+    }
+    if (record.podcastId?.trim()) {
+      payload.podcastId = record.podcastId.trim().slice(0, 128);
+    }
+    if (typeof record.episodeNumber === 'number' && Number.isFinite(record.episodeNumber) && record.episodeNumber >= 0) {
+      payload.episodeNumber = Math.floor(record.episodeNumber);
+    }
+    if (record.coverImageURL && record.coverImageURL.length <= 150000) {
+      payload.coverImageURL = record.coverImageURL;
+    }
+    await setDoc(doc(db, 'users', uid, 'listenProgress', cleanItemId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function clearListenProgress(uid: string, itemId: string): Promise<void> {
+  const cleanItemId = itemId.trim();
+  if (!VALID_DOC_ID_RE.test(cleanItemId)) return;
+  const path = `users/${uid}/listenProgress/${cleanItemId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'listenProgress', cleanItemId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+// ---------- Personal Playlists (No 4-song minimum; shareable via ?playlist=<id>) ----------
+
+function mapPlaylistDoc(id: string, d: Record<string, unknown>): UserPlaylist {
+  return {
+    id,
+    ownerId: String(d.ownerId || ''),
+    ownerName: String(d.ownerName || 'Listener'),
+    title: String(d.title || 'Untitled Playlist'),
+    description: d.description ? String(d.description) : undefined,
+    coverImageURL: d.coverImageURL ? String(d.coverImageURL) : undefined,
+    trackIds: Array.isArray(d.trackIds)
+      ? d.trackIds.map(String).filter(Boolean).slice(0, 200)
+      : [],
+    isPublic: d.isPublic !== false,
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
+export function subscribeMyPlaylists(
+  uid: string,
+  onData: (playlists: UserPlaylist[]) => void
+): Unsubscribe {
+  const path = 'playlists';
+  const q = query(collection(db, 'playlists'), where('ownerId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((docSnap) => mapPlaylistDoc(docSnap.id, docSnap.data()))
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function createUserPlaylist(
+  owner: { uid: string; username: string },
+  input: {
+    title: string;
+    description?: string;
+    coverImageURL?: string;
+    trackIds?: string[];
+    isPublic?: boolean;
+  }
+): Promise<UserPlaylist> {
+  const cleanTitle = input.title.trim().slice(0, 80);
+  if (cleanTitle.length < 2) {
+    throw new Error('Playlist name must be at least 2 characters.');
+  }
+  const cleanDesc = (input.description || '').trim().slice(0, 300);
+  const uniqueTracks = Array.from(
+    new Set((input.trackIds || []).map((id) => id.trim()).filter(Boolean))
+  ).slice(0, 200);
+  const id = makeId('pl');
+  const path = `playlists/${id}`;
+  const isPublic = input.isPublic !== false;
+  try {
+    const payload: Record<string, unknown> = {
+      id,
+      ownerId: owner.uid,
+      ownerName: owner.username.trim().slice(0, 80) || 'Listener',
+      title: cleanTitle,
+      trackIds: uniqueTracks,
+      isPublic,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanDesc) payload.description = cleanDesc;
+    if (input.coverImageURL && input.coverImageURL.length <= 150000) {
+      payload.coverImageURL = input.coverImageURL;
+    }
+    await setDoc(doc(db, 'playlists', id), payload);
+    const now = Date.now();
+    return {
+      id,
+      ownerId: owner.uid,
+      ownerName: owner.username.trim().slice(0, 80) || 'Listener',
+      title: cleanTitle,
+      description: cleanDesc || undefined,
+      coverImageURL: input.coverImageURL,
+      trackIds: uniqueTracks,
+      isPublic,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+    throw error;
+  }
+}
+
+export async function updateUserPlaylist(
+  playlistId: string,
+  updates: {
+    title?: string;
+    description?: string;
+    coverImageURL?: string;
+    trackIds?: string[];
+    isPublic?: boolean;
+  }
+): Promise<void> {
+  const cleanId = playlistId.trim();
+  const path = `playlists/${cleanId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.title !== undefined) {
+      const cleanTitle = updates.title.trim().slice(0, 80);
+      if (cleanTitle.length < 2) {
+        throw new Error('Playlist name must be at least 2 characters.');
+      }
+      payload.title = cleanTitle;
+    }
+    if (updates.description !== undefined) {
+      payload.description = updates.description.trim().slice(0, 300);
+    }
+    if (updates.coverImageURL !== undefined && updates.coverImageURL.length <= 150000) {
+      payload.coverImageURL = updates.coverImageURL;
+    }
+    if (updates.trackIds !== undefined) {
+      payload.trackIds = Array.from(
+        new Set(updates.trackIds.map((id) => id.trim()).filter(Boolean))
+      ).slice(0, 200);
+    }
+    if (updates.isPublic !== undefined) {
+      payload.isPublic = Boolean(updates.isPublic);
+    }
+    await updateDoc(doc(db, 'playlists', cleanId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
+export async function addTrackToUserPlaylist(
+  playlist: UserPlaylist,
+  trackId: string
+): Promise<boolean> {
+  const cleanTrackId = trackId.trim();
+  if (!cleanTrackId) return false;
+  if (playlist.trackIds.includes(cleanTrackId)) return false;
+  if (playlist.trackIds.length >= 200) {
+    throw new Error('Playlist reached the maximum of 200 songs.');
+  }
+  await updateUserPlaylist(playlist.id, {
+    trackIds: [...playlist.trackIds, cleanTrackId],
+  });
+  return true;
+}
+
+export async function removeTrackFromUserPlaylist(
+  playlist: UserPlaylist,
+  trackId: string
+): Promise<void> {
+  const nextIds = playlist.trackIds.filter((id) => id !== trackId);
+  await updateUserPlaylist(playlist.id, { trackIds: nextIds });
+}
+
+export async function deleteUserPlaylist(playlistId: string): Promise<void> {
+  const cleanId = playlistId.trim();
+  const path = `playlists/${cleanId}`;
+  try {
+    await deleteDoc(doc(db, 'playlists', cleanId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
+export async function fetchUserPlaylistById(playlistId: string): Promise<UserPlaylist | null> {
+  const cleanId = playlistId.trim();
+  if (!VALID_DOC_ID_RE.test(cleanId)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'playlists', cleanId));
+    if (!snap.exists()) return null;
+    return mapPlaylistDoc(snap.id, snap.data());
+  } catch {
+    return null;
+  }
+}
+
 
 

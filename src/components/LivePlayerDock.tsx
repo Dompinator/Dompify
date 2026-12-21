@@ -36,6 +36,7 @@ export interface ActivePlayback {
   revokeOnCleanup: boolean;
   isLoading: boolean;
   playbackError?: string | null;
+  initialSeekSeconds?: number;
 }
 
 interface LivePlayerDockProps {
@@ -49,6 +50,12 @@ interface LivePlayerDockProps {
   onOpenChannelMenu?: (channel: RadioChannel) => void;
   onOpenTrackMenu?: (track: AudioTrack) => void;
   onActualDurationDetected?: (track: AudioTrack, realDurationSec: number) => void;
+  onProgressTick?: (track: AudioTrack, positionSeconds: number, durationSeconds: number) => void;
+  onProgressPauseOrStop?: (
+    track: AudioTrack,
+    positionSeconds: number,
+    durationSeconds: number
+  ) => void;
 }
 
 export function LivePlayerDock({
@@ -62,10 +69,19 @@ export function LivePlayerDock({
   onOpenChannelMenu,
   onOpenTrackMenu,
   onActualDurationDetected,
+  onProgressTick,
+  onProgressPauseOrStop,
 }: LivePlayerDockProps) {
   const effectivePlaying = isPlaying && !isLiveMicPaused;
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const initialSeekAppliedKeyRef = useRef<string | null>(null);
+  const lastProgressEmitRef = useRef<{ trackId: string; pos: number; atMs: number } | null>(null);
+  const latestTrackPosRef = useRef<{ track: AudioTrack | null; pos: number; dur: number }>({
+    track: null,
+    pos: 0,
+    dur: 0,
+  });
   const latestOffsetRef = useRef<number>(0);
   latestOffsetRef.current =
     playback?.mode === 'channel' &&
@@ -111,13 +127,23 @@ export function LivePlayerDock({
 
   // Reset timeline scrubber when active track/episode switches
   useEffect(() => {
-    setTrackPos(0);
+    const startAt =
+      playback?.mode === 'track' &&
+      playback.track &&
+      typeof playback.initialSeekSeconds === 'number' &&
+      playback.initialSeekSeconds > 0
+        ? playback.initialSeekSeconds
+        : 0;
+    setTrackPos(startAt);
     setScrubbingPos(null);
+    initialSeekAppliedKeyRef.current = null;
+    lastProgressEmitRef.current = null;
   }, [
     playback?.track?.id,
     playback?.isPlayingIntro,
     playback?.isPlayingRequest,
     playback?.channel?.id,
+    playback?.initialSeekSeconds,
   ]);
 
   // Advance timer for procedural synth tracks/episodes OR synth song requests when playing
@@ -139,6 +165,19 @@ export function LivePlayerDock({
         if (next >= maxDur) {
           onTrackEnded?.();
           return 0;
+        }
+        if (
+          playback.mode === 'track' &&
+          playback.track &&
+          playback.track.channelId !== 'ads' &&
+          onProgressTick
+        ) {
+          const now = Date.now();
+          const prevEmit = lastProgressEmitRef.current;
+          if (!prevEmit || prevEmit.trackId !== playback.track.id || now - prevEmit.atMs >= 5000) {
+            lastProgressEmitRef.current = { trackId: playback.track.id, pos: next, atMs: now };
+            onProgressTick(playback.track, next, maxDur);
+          }
         }
         return next;
       });
@@ -207,6 +246,7 @@ export function LivePlayerDock({
 
       const seekAndPlay = () => {
         const liveOffset = latestOffsetRef.current;
+        const seekKey = `${playback.track?.id || ''}_${playback.initialSeekSeconds || 0}`;
         if (
           playback.mode === 'channel' &&
           !playback.isPlayingIntro &&
@@ -223,6 +263,18 @@ export function LivePlayerDock({
           audio.ended
         ) {
           audio.currentTime = liveOffset;
+        } else if (
+          playback.mode === 'track' &&
+          playback.track &&
+          typeof playback.initialSeekSeconds === 'number' &&
+          playback.initialSeekSeconds > 0 &&
+          initialSeekAppliedKeyRef.current !== seekKey &&
+          Number.isFinite(audio.duration) &&
+          playback.initialSeekSeconds < audio.duration - 1
+        ) {
+          initialSeekAppliedKeyRef.current = seekKey;
+          audio.currentTime = playback.initialSeekSeconds;
+          setTrackPos(playback.initialSeekSeconds);
         }
         if (effectivePlaying) {
           attemptAudioPlay(audio);
@@ -247,8 +299,14 @@ export function LivePlayerDock({
         audio.pause();
         audio.removeAttribute('src');
       }
+      const synthStart =
+        playback.mode === 'track' &&
+        typeof playback.initialSeekSeconds === 'number' &&
+        playback.initialSeekSeconds > 0
+          ? playback.initialSeekSeconds
+          : desiredOffset;
       if (effectivePlaying) {
-        synthPlayer.start(playback.synthPresetId, desiredOffset);
+        synthPlayer.start(playback.synthPresetId, synthStart);
       } else {
         synthPlayer.stop();
       }
@@ -285,6 +343,16 @@ export function LivePlayerDock({
       } else {
         audio.pause();
         setAutoplayBlocked(false);
+        if (
+          playback.mode === 'track' &&
+          playback.track &&
+          playback.track.channelId !== 'ads' &&
+          onProgressPauseOrStop &&
+          Number.isFinite(audio.duration) &&
+          audio.duration > 0
+        ) {
+          onProgressPauseOrStop(playback.track, audio.currentTime, audio.duration);
+        }
       }
     } else if (playback.synthPresetId) {
       if (effectivePlaying) {
@@ -387,6 +455,14 @@ export function LivePlayerDock({
       : playback.track
     : undefined;
   const isPodcastMode = Boolean(!isChannelMode && activeTrack?.channelId === 'podcast');
+  const isSeekableMode = Boolean(
+    !isChannelMode && activeTrack && activeTrack.channelId !== 'ads'
+  );
+  latestTrackPosRef.current = {
+    track: isSeekableMode && activeTrack ? activeTrack : null,
+    pos: trackPos,
+    dur: trackDur || activeTrack?.durationSeconds || 0,
+  };
 
   // Always mount the shared <audio> element so Chrome gesture unlock works synchronously on first click
   const sharedAudioElement = (
@@ -414,10 +490,27 @@ export function LivePlayerDock({
       }}
       onTimeUpdate={(e) => {
         if (isSilentUnlockUri(e.currentTarget.getAttribute('src'))) return;
+        const curTime = e.currentTarget.currentTime;
+        const dur = e.currentTarget.duration || 0;
         if (scrubbingPos === null) {
-          setTrackPos(e.currentTarget.currentTime);
+          setTrackPos(curTime);
         }
-        setTrackDur(e.currentTarget.duration || 0);
+        setTrackDur(dur);
+        if (
+          playback?.mode === 'track' &&
+          playback.track &&
+          playback.track.channelId !== 'ads' &&
+          onProgressTick &&
+          Number.isFinite(dur) &&
+          dur > 0
+        ) {
+          const now = Date.now();
+          const prevEmit = lastProgressEmitRef.current;
+          if (!prevEmit || prevEmit.trackId !== playback.track.id || now - prevEmit.atMs >= 5000) {
+            lastProgressEmitRef.current = { trackId: playback.track.id, pos: curTime, atMs: now };
+            onProgressTick(playback.track, curTime, dur);
+          }
+        }
       }}
       onError={(e) => {
         if (isSilentUnlockUri(e.currentTarget.getAttribute('src'))) return;
@@ -462,14 +555,18 @@ export function LivePlayerDock({
 
   const visibleError = playback.playbackError || audioError;
 
-  const seekPodcastTo = (nextSeconds: number) => {
-    if (!isPodcastMode || playback.isLoading) return;
+  const seekTrackTo = (nextSeconds: number) => {
+    if (!isSeekableMode || playback.isLoading) return;
     const clamped = Math.max(0, Math.min(safeMaxDuration, nextSeconds));
     setTrackPos(clamped);
     if (playback.audioUrl && audioRef.current) {
       audioRef.current.currentTime = clamped;
     } else if (playback.synthPresetId && isPlaying) {
       synthPlayer.start(playback.synthPresetId, clamped);
+    }
+    if (activeTrack && onProgressTick && safeMaxDuration > 0) {
+      lastProgressEmitRef.current = { trackId: activeTrack.id, pos: clamped, atMs: Date.now() };
+      onProgressTick(activeTrack, clamped, safeMaxDuration);
     }
   };
 
@@ -508,20 +605,22 @@ export function LivePlayerDock({
         />
       </div>
 
-      {/* Podcast Episode Interactive Timeline Scrubber */}
-      {isPodcastMode && !playback.isLoading && (
+      {/* Interactive Timeline Scrubber for Songs & Podcast Episodes */}
+      {isSeekableMode && !playback.isLoading && (
         <div className="border-b border-emerald-500/15 bg-[#09120F]/90 px-4 sm:px-6 py-1.5">
           <div className="max-w-[1280px] mx-auto flex items-center gap-2.5 sm:gap-3">
-            <button
-              type="button"
-              onClick={() => seekPodcastTo(displayOffset - 15)}
-              title="Rewind 15 seconds"
-              aria-label="Rewind 15 seconds"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0E1915] border border-emerald-500/25 text-[11px] font-mono text-emerald-200 hover:border-emerald-400 cursor-pointer shrink-0"
-            >
-              <Rewind className="w-3 h-3" />
-              -15s
-            </button>
+            {isPodcastMode && (
+              <button
+                type="button"
+                onClick={() => seekTrackTo(displayOffset - 15)}
+                title="Rewind 15 seconds"
+                aria-label="Rewind 15 seconds"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0E1915] border border-emerald-500/25 text-[11px] font-mono text-emerald-200 hover:border-emerald-400 cursor-pointer shrink-0"
+              >
+                <Rewind className="w-3 h-3" />
+                -15s
+              </button>
+            )}
 
             <span className="text-[11px] font-mono tabular-nums text-emerald-300 w-10 text-right shrink-0">
               {formatDuration(displayOffset)}
@@ -533,7 +632,7 @@ export function LivePlayerDock({
               max={safeMaxDuration}
               step={0.5}
               value={Math.min(displayOffset, safeMaxDuration)}
-              aria-label="Podcast episode timeline"
+              aria-label={isPodcastMode ? 'Podcast episode timeline' : 'Song timeline'}
               onChange={(e) => {
                 const val = Number(e.target.value);
                 setScrubbingPos(val);
@@ -541,17 +640,17 @@ export function LivePlayerDock({
               onMouseUp={(e) => {
                 const val = Number(e.currentTarget.value);
                 setScrubbingPos(null);
-                seekPodcastTo(val);
+                seekTrackTo(val);
               }}
               onTouchEnd={(e) => {
                 const val = Number(e.currentTarget.value);
                 setScrubbingPos(null);
-                seekPodcastTo(val);
+                seekTrackTo(val);
               }}
               onKeyUp={(e) => {
                 const val = Number(e.currentTarget.value);
                 setScrubbingPos(null);
-                seekPodcastTo(val);
+                seekTrackTo(val);
               }}
               className="flex-1 h-1.5 accent-emerald-400 cursor-pointer"
             />
@@ -560,16 +659,18 @@ export function LivePlayerDock({
               {formatDuration(displayDuration)}
             </span>
 
-            <button
-              type="button"
-              onClick={() => seekPodcastTo(displayOffset + 15)}
-              title="Forward 15 seconds"
-              aria-label="Forward 15 seconds"
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0E1915] border border-emerald-500/25 text-[11px] font-mono text-emerald-200 hover:border-emerald-400 cursor-pointer shrink-0"
-            >
-              +15s
-              <FastForward className="w-3 h-3" />
-            </button>
+            {isPodcastMode && (
+              <button
+                type="button"
+                onClick={() => seekTrackTo(displayOffset + 15)}
+                title="Forward 15 seconds"
+                aria-label="Forward 15 seconds"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0E1915] border border-emerald-500/25 text-[11px] font-mono text-emerald-200 hover:border-emerald-400 cursor-pointer shrink-0"
+              >
+                +15s
+                <FastForward className="w-3 h-3" />
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -750,7 +851,20 @@ export function LivePlayerDock({
 
           <button
             type="button"
-            onClick={onStop}
+            onClick={() => {
+              if (
+                latestTrackPosRef.current.track &&
+                latestTrackPosRef.current.dur > 0 &&
+                onProgressPauseOrStop
+              ) {
+                onProgressPauseOrStop(
+                  latestTrackPosRef.current.track,
+                  latestTrackPosRef.current.pos,
+                  latestTrackPosRef.current.dur
+                );
+              }
+              onStop();
+            }}
             aria-label="Stop broadcast"
             className="w-10 h-10 rounded-lg border border-emerald-500/25 bg-[#0D1512] text-slate-300 hover:text-white hover:border-emerald-400/50 flex items-center justify-center transition cursor-pointer"
           >

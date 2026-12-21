@@ -1,9 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import { Play, Plus, Search, Trash2 } from 'lucide-react';
 import { formatDuration } from '../lib/cooldowns';
-import { getTrackLast7DaysStreams, type AudioTrack, type RadioChannel } from '../types/rds';
+import {
+  getTrackLast7DaysStreams,
+  type AudioTrack,
+  type RadioChannel,
+  type SongReactionRecord,
+  type SongReactionValue,
+  type UserPlaylist,
+} from '../types/rds';
+import { AddToPlaylistMenu } from './AddToPlaylistMenu';
 import { SongCoverArt } from './HexShieldArt';
 import { ShareButton } from './ShareButton';
+import { SongReactionButtons } from './SongReactionButtons';
 
 interface SongBrowserViewProps {
   publicSongs: AudioTrack[];
@@ -11,6 +20,12 @@ interface SongBrowserViewProps {
   activeTrackId: string | null;
   currentUserId?: string | null;
   viewerIsDompinator?: boolean;
+  songReactions?: Record<string, SongReactionRecord>;
+  playlists?: UserPlaylist[];
+  onReactToSong?: (track: AudioTrack, reaction: SongReactionValue) => void;
+  onRequireAuth?: () => void;
+  onAddToPlaylist?: (playlist: UserPlaylist, trackId: string) => Promise<void>;
+  onCreatePlaylistWithTrack?: (title: string, trackId: string) => Promise<void>;
   onPlaySong: (track: AudioTrack) => void;
   onOpenSongMenu: (track: AudioTrack) => void;
   onRequestDeleteSong?: (track: AudioTrack) => void;
@@ -23,6 +38,12 @@ export function SongBrowserView({
   activeTrackId,
   currentUserId = null,
   viewerIsDompinator = false,
+  songReactions = {},
+  playlists = [],
+  onReactToSong,
+  onRequireAuth,
+  onAddToPlaylist,
+  onCreatePlaylistWithTrack,
   onPlaySong,
   onOpenSongMenu,
   onRequestDeleteSong,
@@ -193,6 +214,14 @@ export function SongBrowserView({
                     </td>
                     <td className="py-3 px-4 text-right">
                       <div className="inline-flex items-center gap-2">
+                        {onReactToSong && !song.isStarterDemo && (
+                          <SongReactionButtons
+                            track={song}
+                            myReaction={songReactions[song.id]?.reaction || null}
+                            onReact={onReactToSong}
+                            size="compact"
+                          />
+                        )}
                         <button
                           type="button"
                           onClick={() => onPlaySong(song)}
@@ -201,6 +230,17 @@ export function SongBrowserView({
                           <Play className="w-3 h-3" />
                           {isPlayingNow ? 'Playing' : 'Stream'}
                         </button>
+                        {onAddToPlaylist && onCreatePlaylistWithTrack && onRequireAuth && (
+                          <AddToPlaylistMenu
+                            track={song}
+                            playlists={playlists}
+                            isSignedIn={Boolean(currentUserId)}
+                            onRequireAuth={onRequireAuth}
+                            onAddToPlaylist={onAddToPlaylist}
+                            onCreatePlaylistWithTrack={onCreatePlaylistWithTrack}
+                            compact
+                          />
+                        )}
                         <button
                           type="button"
                           onClick={() => setPickingSong(song)}

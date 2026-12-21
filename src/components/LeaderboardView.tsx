@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Crown, Flame, Headphones, Play, Podcast as PodcastIcon, Radio, Trophy, Users } from 'lucide-react';
+import { Heart, Crown, Flame, Headphones, Play, Podcast as PodcastIcon, Radio, Trophy, Users } from 'lucide-react';
 import { formatDuration } from '../lib/cooldowns';
 import {
   getPodcastLast7DaysPlays,
@@ -9,10 +9,13 @@ import {
   type AudioTrack,
   type Podcast,
   type RadioChannel,
+  type SongReactionRecord,
+  type SongReactionValue,
   type UserProfile,
 } from '../types/rds';
 import { ChannelShieldCover, CreatorBadgeIcon, SongCoverArt } from './HexShieldArt';
 import { ShareButton } from './ShareButton';
+import { SongReactionButtons } from './SongReactionButtons';
 import { ProfileAvatarBubble } from './SidebarLayout';
 
 type LeaderboardTab = 'songs' | 'users' | 'radios' | 'podcasts';
@@ -26,6 +29,10 @@ interface LeaderboardViewProps {
   activeChannelId: string | null;
   activeTrackId: string | null;
   nowMs: number;
+  favoriteChannelIds?: Set<string>;
+  songReactions?: Record<string, SongReactionRecord>;
+  onReactToSong?: (track: AudioTrack, reaction: SongReactionValue) => void;
+  onToggleFavorite?: (channel: RadioChannel) => void;
   onPlaySong: (track: AudioTrack) => void;
   onOpenSongMenu: (track: AudioTrack) => void;
   onOpenUserProfile: (user: UserProfile) => void;
@@ -43,6 +50,10 @@ export function LeaderboardView({
   activeChannelId,
   activeTrackId,
   nowMs,
+  favoriteChannelIds,
+  songReactions = {},
+  onReactToSong,
+  onToggleFavorite,
   onPlaySong,
   onOpenSongMenu,
   onOpenUserProfile,
@@ -217,6 +228,14 @@ export function LeaderboardView({
                           {track.playCount.toLocaleString()} total · {formatDuration(track.durationSeconds)}
                         </div>
                       </div>
+                      {onReactToSong && !track.isStarterDemo && (
+                        <SongReactionButtons
+                          track={track}
+                          myReaction={songReactions[track.id]?.reaction || null}
+                          onReact={onReactToSong}
+                          size="compact"
+                        />
+                      )}
                       <ShareButton type="song" id={track.id} itemName={track.title} compact />
                       <button
                         type="button"
@@ -388,6 +407,34 @@ export function LeaderboardView({
                       </div>
 
                       <ShareButton type="radio" id={ch.id} itemName={ch.name} compact />
+                      {onToggleFavorite && (
+                        <div className="inline-flex items-center gap-1.5">
+                          <span
+                            className="text-xs font-mono font-semibold tabular-nums text-slate-300"
+                            title={`${(ch.followerCount ?? 0).toLocaleString()} likes`}
+                          >
+                            {(ch.followerCount ?? 0).toLocaleString()}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onToggleFavorite(ch)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition ${
+                              favoriteChannelIds?.has(ch.id)
+                                ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                                : 'border-emerald-500/20 bg-[#0A1310] text-slate-300 hover:border-emerald-400/50 hover:text-white'
+                            }`}
+                          >
+                            <Heart
+                              className={`w-3.5 h-3.5 ${
+                                favoriteChannelIds?.has(ch.id)
+                                  ? 'fill-emerald-400 text-emerald-400'
+                                  : ''
+                              }`}
+                            />
+                            <span>{favoriteChannelIds?.has(ch.id) ? 'Following' : 'Follow'}</span>
+                          </button>
+                        </div>
+                      )}
                       <button
                         type="button"
                         onClick={() => onTuneIn(ch)}

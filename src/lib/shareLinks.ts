@@ -1,4 +1,4 @@
-export type ShareEntityType = 'song' | 'podcast' | 'user' | 'radio';
+export type ShareEntityType = 'song' | 'podcast' | 'user' | 'radio' | 'playlist';
 
 export interface ParsedShareLink {
   type: ShareEntityType;
@@ -6,7 +6,7 @@ export interface ParsedShareLink {
 }
 
 const VALID_SHARE_ID = /^[a-zA-Z0-9_-]{1,128}$/;
-const SHARE_TYPES: ShareEntityType[] = ['song', 'podcast', 'user', 'radio'];
+const SHARE_TYPES: ShareEntityType[] = ['song', 'podcast', 'user', 'radio', 'playlist'];
 
 export function buildShareUrl(type: ShareEntityType, id: string): string {
   const cleanId = id.trim();

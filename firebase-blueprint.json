@@ -199,6 +199,9 @@
         "totalPlays": {
           "type": "integer"
         },
+        "followerCount": {
+          "type": "integer"
+        },
         "songCount": {
           "type": "integer"
         },
@@ -639,6 +642,16 @@
         },
         "playCount": {
           "type": "integer"
+        },
+        "likeCount": {
+          "type": "integer"
+        },
+        "dislikeCount": {
+          "type": "integer"
+        },
+        "lyrics": {
+          "type": "string",
+          "maxLength": 20000
         },
         "recentStreamsByDay": {
           "type": "object"
@@ -1482,6 +1495,162 @@
         "hasData",
         "updatedAt"
       ]
+    },
+    "SongReaction": {
+      "title": "SongReaction",
+      "description": "User like or dislike reaction for a song track",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reaction": {
+          "type": "string",
+          "enum": ["like", "dislike"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "trackId",
+        "userId",
+        "reaction",
+        "updatedAt"
+      ]
+    },
+    "ListenProgress": {
+      "title": "ListenProgress",
+      "description": "Saved playback timestamp for Continue Listening & auto-resume across devices",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["song", "podcast_episode"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "podcastId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "episodeNumber": {
+          "type": "integer"
+        },
+        "coverImageURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "positionSeconds": {
+          "type": "number"
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "itemId",
+        "userId",
+        "itemType",
+        "title",
+        "positionSeconds",
+        "durationSeconds",
+        "updatedAt"
+      ]
+    },
+    "UserPlaylist": {
+      "title": "UserPlaylist",
+      "description": "Personal user playlist with no minimum song count, supporting public share links",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "coverImageURL": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "trackIds": {
+          "type": "array"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "title",
+        "trackIds",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1496,6 +1665,14 @@
     "/users/{userId}/favorites/{channelId}": {
       "schema": { "$ref": "#/entities/FavoriteChannel" },
       "description": "User followed favorite radio channels for priority ranking in Discover"
+    },
+    "/users/{userId}/songReactions/{trackId}": {
+      "schema": { "$ref": "#/entities/SongReaction" },
+      "description": "User like or dislike reactions for songs"
+    },
+    "/users/{userId}/listenProgress/{itemId}": {
+      "schema": { "$ref": "#/entities/ListenProgress" },
+      "description": "Saved playback positions for Continue Listening & auto-resume"
     },
     "/users/{userId}/warnings/{warningId}": {
       "schema": { "$ref": "#/entities/UserWarning" },
@@ -1592,6 +1769,10 @@
     "/albums/{albumId}": {
       "schema": { "$ref": "#/entities/Album" },
       "description": "User song albums with square artwork and at least 4 songs"
+    },
+    "/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/UserPlaylist" },
+      "description": "Personal user playlists with no minimum song count and shareable links"
     }
   }
 }

@@ -22,6 +22,8 @@ import {
   changeUsername,
   checkAndEnforceRemovedAccount,
   clearExpiredBan,
+  addTrackToUserPlaylist,
+  clearListenProgress,
   compressAvatarToDataUrl,
   computeTasteSimilarityPercent,
   createAccountWithEmailPassword,
@@ -30,6 +32,7 @@ import {
   createPodcastEpisode,
   createPodcastShow,
   createRadioChannel,
+  createUserPlaylist,
   deleteAlbum,
   deleteAudioAd,
   deleteAudioTrack,
@@ -38,12 +41,14 @@ import {
   deletePodcastEpisode,
   deletePodcastShow,
   deleteRadioChannel,
+  deleteUserPlaylist,
   dismissUserWarning,
   ensureGlobalStatsResetOnce,
   ensureUserProfile,
   fetchChannelById,
   fetchPodcastById,
   fetchTrackById,
+  fetchUserPlaylistById,
   fetchUserProfileById,
   fetchUserTasteProfile,
   heartbeatChannelPresence,
@@ -52,6 +57,7 @@ import {
   joinChannelPresence,
   leaveChannelPresence,
   loadLocalFavoriteChannelIds,
+  loadLocalListenProgress,
   loadLocalWrappedStats,
   permanentlyRemoveAccount,
   recordAdStreamWithCooldown,
@@ -59,19 +65,23 @@ import {
   recordPodcastEpisodePlayWithCooldown,
   recordTrackStreamWithCooldown,
   removePlaylistItemFromChannel,
+  removeTrackFromUserPlaylist,
   resetAllPlaysAndStreams,
   resolveAdAudioSource,
   resolveChannelIntroAudioSource,
   resolvePodcastEpisodeAudioSource,
   resolveTrackAudioSource,
   saveChannelIntro,
+  saveListenProgress,
   saveLocalFavoriteChannelIds,
+  saveLocalListenProgress,
   saveLocalWrappedStats,
   saveWrappedStatsToFirestore,
   sendChannelChatMessage,
   sendLiveBroadcastChunk,
   sendUserWarning,
   setFavoriteChannel,
+  setSongReaction,
   signInWithEmailPassword,
   signInWithGooglePopup,
   startChannelLiveBroadcast,
@@ -89,6 +99,9 @@ import {
   subscribeMyActiveWarnings,
   subscribeMyChannels,
   subscribeMyFavoriteChannelIds,
+  subscribeMyListenProgress,
+  subscribeMyPlaylists,
+  subscribeMySongReactions,
   subscribeMyTopFans,
   subscribeMyWrappedStats,
   subscribePodcastEpisodes,
@@ -112,6 +125,7 @@ import {
   updateTrackDetails,
   updateTrackDuration,
   updateUserPlanTier,
+  updateUserPlaylist,
   updateUserProfilePhoto,
   uploadAudioTrackToChannel,
   uploadSongToProfile,
@@ -127,14 +141,18 @@ import {
   type ChannelListener,
   type ChannelLiveBroadcastState,
   type ChannelSongRequest,
+  type ListenProgressRecord,
   type LiveChatMessage,
   type PlaylistItem,
   type Podcast,
   type PodcastEpisode,
   type RadioChannel,
+  type SongReactionRecord,
+  type SongReactionValue,
   type SongRequestVote,
   type TopFanRecord,
   type TrackVisibility,
+  type UserPlaylist,
   type UserProfile,
   type UserWarning,
   type UserWrappedStats,
@@ -151,6 +169,8 @@ import { LiveChatPanel } from './components/LiveChatPanel';
 import { LivePlayerDock, type ActivePlayback } from './components/LivePlayerDock';
 import { BannedAccountOverlay, WarningPopupModal } from './components/ModerationOverlays';
 import { MyChannelsView } from './components/MyChannelsView';
+import { MyLibraryView } from './components/MyLibraryView';
+import { PlaylistDetailModal } from './components/PlaylistDetailModal';
 import { PodcastDetailModal } from './components/PodcastDetailModal';
 import { SidebarLayout, type AppSection } from './components/SidebarLayout';
 import { SongBrowserView } from './components/SongBrowserView';
@@ -194,6 +214,15 @@ function RDSAppContent() {
   const [favoriteChannelIdsList, setFavoriteChannelIdsList] = useState<string[]>(() =>
     loadLocalFavoriteChannelIds()
   );
+
+  // Personal library: Song reactions (like/dislike), Continue Listening progress, and custom Playlists
+  const [mySongReactions, setMySongReactions] = useState<Record<string, SongReactionRecord>>({});
+  const [listenProgressList, setListenProgressList] = useState<ListenProgressRecord[]>(() =>
+    loadLocalListenProgress('guest')
+  );
+  const [myPlaylists, setMyPlaylists] = useState<UserPlaylist[]>([]);
+  const [activePlaylistModal, setActivePlaylistModal] = useState<UserPlaylist | null>(null);
+  const lastProgressFirestoreSaveRef = useRef<{ itemId: string; atMs: number } | null>(null);
 
   // Per-channel playlists, live listeners, live chat, song requests, top fans & wrapped
   const [channelPlaylists, setChannelPlaylists] = useState<Record<string, PlaylistItem[]>>({});
@@ -379,17 +408,24 @@ function RDSAppContent() {
     };
   }, []);
 
-  // Subscribe to owned channels, favorite radio channels, active warnings & Wrapped stats when signed in
+  // Subscribe to owned channels, favorite radio channels, reactions, progress, playlists, warnings & Wrapped stats when signed in
   useEffect(() => {
     if (!user) {
       setFavoriteChannelIdsList(loadLocalFavoriteChannelIds());
+      setMySongReactions({});
+      setListenProgressList(loadLocalListenProgress('guest'));
+      setMyPlaylists([]);
       setActiveWarnings([]);
       setWrappedStats(loadLocalWrappedStats('guest'));
       return;
     }
     setWrappedStats(loadLocalWrappedStats(user.uid));
+    setListenProgressList(loadLocalListenProgress(user.uid));
     const unsubMyCh = subscribeMyChannels(user.uid, setMyChannels);
     const unsubFavs = subscribeMyFavoriteChannelIds(user.uid, setFavoriteChannelIdsList);
+    const unsubReactions = subscribeMySongReactions(user.uid, setMySongReactions);
+    const unsubProgress = subscribeMyListenProgress(user.uid, setListenProgressList);
+    const unsubPlaylists = subscribeMyPlaylists(user.uid, setMyPlaylists);
     const unsubWarns = subscribeMyActiveWarnings(user.uid, setActiveWarnings);
     const unsubWrapped = subscribeMyWrappedStats(user.uid, (nextWrapped) => {
       setWrappedStats(nextWrapped);
@@ -400,6 +436,9 @@ function RDSAppContent() {
     return () => {
       unsubMyCh();
       unsubFavs();
+      unsubReactions();
+      unsubProgress();
+      unsubPlaylists();
       unsubWarns();
       unsubWrapped();
     };
@@ -572,6 +611,7 @@ function RDSAppContent() {
           setViewingProfile(null);
           setActivePodcastDetail(null);
           setActiveSongMenu(null);
+          setActivePlaylistModal(null);
           setWrappedModalOpen(false);
           setSelectedDashboardChannelId(null);
           setActiveSection('discover');
@@ -579,6 +619,25 @@ function RDSAppContent() {
           showNotice(`Opened radio "${foundChannel.name}" — click Tune In to listen live.`);
         } else {
           showNotice('This radio link is private or no longer available.');
+        }
+        return;
+      }
+
+      if (target.type === 'playlist') {
+        const localPlaylist = myPlaylists.find((p) => p.id === target.id) || null;
+        const foundPlaylist = localPlaylist || (await fetchUserPlaylistById(target.id));
+        if (foundPlaylist) {
+          setViewingProfile(null);
+          setActivePodcastDetail(null);
+          setActiveSongMenu(null);
+          setActiveChannelMenu(null);
+          setWrappedModalOpen(false);
+          setSelectedDashboardChannelId(null);
+          setActiveSection('library');
+          setActivePlaylistModal(foundPlaylist);
+          showNotice(`Opened playlist "${foundPlaylist.title}".`);
+        } else {
+          showNotice('This playlist link is private or no longer available.');
         }
       }
     })();
@@ -1485,7 +1544,11 @@ function RDSAppContent() {
     await joinChannelPresence(channel, user, profile?.username);
   };
 
-  const handlePlaySong = async (track: AudioTrack, keepAlbumQueue = false) => {
+  const handlePlaySong = async (
+    track: AudioTrack,
+    keepAlbumQueue = false,
+    initialSeekSeconds = 0
+  ) => {
     unlockAudioOnGesture();
     await stopOwnerLiveBroadcast(false);
     liveMicStreamPlayer.stop();
@@ -1509,6 +1572,7 @@ function RDSAppContent() {
       revokeOnCleanup: false,
       isLoading: true,
       playbackError: null,
+      initialSeekSeconds: initialSeekSeconds > 0 ? initialSeekSeconds : undefined,
     });
     setIsPlaying(true);
 
@@ -1604,11 +1668,35 @@ function RDSAppContent() {
     setFavoriteChannelIdsList(nextList);
     saveLocalFavoriteChannelIds(nextList);
 
+    const optimisticCount = Math.max(
+      0,
+      Number(channel.followerCount || 0) + (nextFav ? 1 : -1)
+    );
+    const patchChannelCount = (count: number) => {
+      setFirestorePublicChannels((prev) =>
+        prev.map((c) => (c.id === channel.id ? { ...c, followerCount: count } : c))
+      );
+      setMyChannels((prev) =>
+        prev.map((c) => (c.id === channel.id ? { ...c, followerCount: count } : c))
+      );
+      setActiveChannelMenu((prev) =>
+        prev && prev.id === channel.id ? { ...prev, followerCount: count } : prev
+      );
+    };
+
     if (user) {
+      patchChannelCount(optimisticCount);
       try {
-        await setFavoriteChannel(user.uid, channel.id, nextFav);
+        const persisted = await setFavoriteChannel(user.uid, channel.id, nextFav);
+        if (typeof persisted === 'number') {
+          patchChannelCount(persisted);
+        }
       } catch (err) {
+        patchChannelCount(Math.max(0, Number(channel.followerCount || 0)));
+        setFavoriteChannelIdsList(favoriteChannelIdsList);
+        saveLocalFavoriteChannelIds(favoriteChannelIdsList);
         showNotice(err instanceof Error ? err.message : 'Could not update favorite radio.');
+        return;
       }
     }
     showNotice(
@@ -1618,7 +1706,256 @@ function RDSAppContent() {
     );
   };
 
-  const handlePlayPodcastEpisode = async (podcast: Podcast, episode: PodcastEpisode) => {
+  const handleSetSongReaction = async (track: AudioTrack, clicked: SongReactionValue) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      showNotice('Sign in to like or dislike songs.');
+      return;
+    }
+    if (track.isStarterDemo || track.channelId === 'ads' || track.channelId === 'podcast') {
+      return;
+    }
+    const prevRx = mySongReactions[track.id]?.reaction || null;
+    const nextRx: SongReactionValue | null = prevRx === clicked ? null : clicked;
+    const prevLikes = Math.max(0, Number(track.likeCount || 0));
+    const prevDislikes = Math.max(0, Number(track.dislikeCount || 0));
+    let nextLikes = prevLikes;
+    let nextDislikes = prevDislikes;
+    if (prevRx === 'like') nextLikes = Math.max(0, nextLikes - 1);
+    if (prevRx === 'dislike') nextDislikes = Math.max(0, nextDislikes - 1);
+    if (nextRx === 'like') nextLikes += 1;
+    if (nextRx === 'dislike') nextDislikes += 1;
+
+    const patchTrackCounts = (likeCount: number, dislikeCount: number) => {
+      setTracksById((prev) =>
+        prev[track.id]
+          ? { ...prev, [track.id]: { ...prev[track.id], likeCount, dislikeCount } }
+          : prev
+      );
+      setFirestorePublicSongs((prev) =>
+        prev.map((t) => (t.id === track.id ? { ...t, likeCount, dislikeCount } : t))
+      );
+      setViewingProfileSongs((prev) =>
+        prev.map((t) => (t.id === track.id ? { ...t, likeCount, dislikeCount } : t))
+      );
+      setActiveSongMenu((prev) =>
+        prev && prev.id === track.id ? { ...prev, likeCount, dislikeCount } : prev
+      );
+    };
+
+    patchTrackCounts(nextLikes, nextDislikes);
+    setMySongReactions((prev) => {
+      const copy = { ...prev };
+      if (nextRx === null) {
+        delete copy[track.id];
+      } else {
+        copy[track.id] = {
+          trackId: track.id,
+          userId: user.uid,
+          reaction: nextRx,
+          updatedAtMs: Date.now(),
+        };
+      }
+      return copy;
+    });
+
+    try {
+      const res = await setSongReaction(user.uid, track.id, nextRx);
+      if (res) {
+        patchTrackCounts(res.likeCount, res.dislikeCount);
+      }
+    } catch (err) {
+      patchTrackCounts(prevLikes, prevDislikes);
+      setMySongReactions((prev) => {
+        const copy = { ...prev };
+        if (prevRx === null) {
+          delete copy[track.id];
+        } else {
+          copy[track.id] = {
+            trackId: track.id,
+            userId: user.uid,
+            reaction: prevRx,
+            updatedAtMs: Date.now(),
+          };
+        }
+        return copy;
+      });
+      showNotice(err instanceof Error ? err.message : 'Could not update song reaction.');
+    }
+  };
+
+  const handleClearListenProgress = async (itemId: string) => {
+    const uidKey = user?.uid || 'guest';
+    setListenProgressList((prev) => {
+      const next = prev.filter((item) => item.itemId !== itemId);
+      saveLocalListenProgress(uidKey, next);
+      return next;
+    });
+    if (user) {
+      try {
+        await clearListenProgress(user.uid, itemId);
+      } catch {
+        // Non-blocking
+      }
+    }
+  };
+
+  const handleSaveListenProgressTick = (
+    track: AudioTrack,
+    positionSeconds: number,
+    durationSeconds: number,
+    forceFirestore = false
+  ) => {
+    if (!track || track.channelId === 'ads') return;
+    if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return;
+    if (!Number.isFinite(positionSeconds) || positionSeconds < 0) return;
+
+    const pct = positionSeconds / durationSeconds;
+    if (pct >= 0.97) {
+      void handleClearListenProgress(track.id);
+      return;
+    }
+    if (positionSeconds < 3) return;
+
+    const isPodcast = track.channelId === 'podcast';
+    const uidKey = user?.uid || 'guest';
+    const epMatch = isPodcast ? track.artistOrHost.match(/Ep #(\d+)/) : null;
+    const record: ListenProgressRecord = {
+      itemId: track.id,
+      userId: uidKey,
+      itemType: isPodcast ? 'podcast_episode' : 'song',
+      title: track.title,
+      subtitle: track.artistOrHost,
+      podcastId: isPodcast ? track.channelName : undefined,
+      episodeNumber: epMatch ? Number(epMatch[1]) : undefined,
+      coverImageURL: track.coverImageURL,
+      positionSeconds: Math.round(positionSeconds * 10) / 10,
+      durationSeconds: Math.round(durationSeconds * 10) / 10,
+      updatedAtMs: Date.now(),
+    };
+
+    setListenProgressList((prev) => {
+      const next = [record, ...prev.filter((item) => item.itemId !== record.itemId)].slice(0, 30);
+      saveLocalListenProgress(uidKey, next);
+      return next;
+    });
+
+    if (user) {
+      const now = Date.now();
+      const prevSave = lastProgressFirestoreSaveRef.current;
+      if (forceFirestore || !prevSave || prevSave.itemId !== track.id || now - prevSave.atMs >= 10000) {
+        lastProgressFirestoreSaveRef.current = { itemId: track.id, atMs: now };
+        void saveListenProgress(user.uid, {
+          itemId: record.itemId,
+          itemType: record.itemType,
+          title: record.title,
+          subtitle: record.subtitle,
+          podcastId: record.podcastId,
+          episodeNumber: record.episodeNumber,
+          coverImageURL: record.coverImageURL,
+          positionSeconds: record.positionSeconds,
+          durationSeconds: record.durationSeconds,
+        });
+      }
+    }
+  };
+
+  const handleResumeListenProgress = async (item: ListenProgressRecord) => {
+    if (item.itemType === 'song') {
+      const local =
+        tracksById[item.itemId] || publicSongs.find((t) => t.id === item.itemId) || null;
+      const found = local || (await fetchTrackById(item.itemId));
+      if (!found) {
+        showNotice('That song is no longer available.');
+        void handleClearListenProgress(item.itemId);
+        return;
+      }
+      await handlePlaySong(found, false, item.positionSeconds);
+      return;
+    }
+
+    const podId = item.podcastId;
+    if (!podId) {
+      showNotice('Could not locate this podcast episode.');
+      return;
+    }
+    const localPod = podcasts.find((p) => p.id === podId) || null;
+    const foundPod = localPod || (await fetchPodcastById(podId));
+    if (!foundPod) {
+      showNotice('That podcast is no longer available.');
+      void handleClearListenProgress(item.itemId);
+      return;
+    }
+
+    const foundEp = await new Promise<PodcastEpisode | null>((resolve) => {
+      let settled = false;
+      const unsub = subscribePodcastEpisodes(foundPod.id, (eps) => {
+        if (settled) return;
+        settled = true;
+        unsub();
+        resolve(eps.find((e) => e.id === item.itemId) || null);
+      });
+      window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        unsub();
+        resolve(null);
+      }, 4000);
+    });
+
+    if (!foundEp) {
+      showNotice('That podcast episode is no longer available.');
+      void handleClearListenProgress(item.itemId);
+      return;
+    }
+    await handlePlayPodcastEpisode(foundPod, foundEp, item.positionSeconds);
+  };
+
+  const handleCreatePlaylist = async (input: {
+    title: string;
+    description?: string;
+    isPublic: boolean;
+    trackIds?: string[];
+  }): Promise<UserPlaylist | null> => {
+    if (!user || !profile) {
+      setAuthModalOpen(true);
+      return null;
+    }
+    const created = await createUserPlaylist(
+      { uid: user.uid, username: profile.username },
+      input
+    );
+    showNotice(`Created playlist "${created.title}".`);
+    return created;
+  };
+
+  const handleAddTrackToPlaylist = async (playlist: UserPlaylist, trackId: string) => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const added = await addTrackToUserPlaylist(playlist, trackId);
+    showNotice(
+      added ? `Added song to "${playlist.title}".` : `Song is already in "${playlist.title}".`
+    );
+  };
+
+  const handleCreatePlaylistWithTrack = async (title: string, trackId: string) => {
+    const created = await handleCreatePlaylist({
+      title,
+      isPublic: true,
+      trackIds: [trackId],
+    });
+    if (created) {
+      showNotice(`Created "${created.title}" and added song.`);
+    }
+  };
+
+  const handlePlayPodcastEpisode = async (
+    podcast: Podcast,
+    episode: PodcastEpisode,
+    initialSeekSeconds = 0
+  ) => {
     unlockAudioOnGesture();
     await stopOwnerLiveBroadcast(false);
     liveMicStreamPlayer.stop();
@@ -1663,6 +2000,7 @@ function RDSAppContent() {
       revokeOnCleanup: false,
       isLoading: true,
       playbackError: null,
+      initialSeekSeconds: initialSeekSeconds > 0 ? initialSeekSeconds : undefined,
     });
     setIsPlaying(true);
 
@@ -1962,6 +2300,9 @@ function RDSAppContent() {
             }}
             onOpenSongBrowser={() => setActiveSection('song_browser')}
             onOpenAuth={() => setAuthModalOpen(true)}
+            listenProgress={listenProgressList}
+            onResumeProgress={(item) => void handleResumeListenProgress(item)}
+            onDismissProgress={(itemId) => void handleClearListenProgress(itemId)}
           />
         )}
 
@@ -1975,6 +2316,10 @@ function RDSAppContent() {
             activeChannelId={playback?.mode === 'channel' ? playback.channel?.id || null : null}
             activeTrackId={playback?.mode === 'track' ? playback.track?.id || null : null}
             nowMs={nowMs}
+            favoriteChannelIds={favoriteChannelIds}
+            songReactions={mySongReactions}
+            onReactToSong={(t, rx) => void handleSetSongReaction(t, rx)}
+            onToggleFavorite={(ch) => void handleToggleFavoriteChannel(ch)}
             onPlaySong={(t) => void handlePlaySong(t)}
             onOpenSongMenu={(t) => setActiveSongMenu(t)}
             onOpenUserProfile={(u) => setViewingProfile(u)}
@@ -1991,6 +2336,12 @@ function RDSAppContent() {
             activeTrackId={playback?.mode === 'track' ? playback.track?.id || null : null}
             currentUserId={user?.uid || null}
             viewerIsDompinator={viewerIsDompinator}
+            songReactions={mySongReactions}
+            playlists={myPlaylists}
+            onReactToSong={(t, rx) => void handleSetSongReaction(t, rx)}
+            onRequireAuth={() => setAuthModalOpen(true)}
+            onAddToPlaylist={handleAddTrackToPlaylist}
+            onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
             onPlaySong={(t) => void handlePlaySong(t)}
             onOpenSongMenu={(t) => setActiveSongMenu(t)}
             onRequestDeleteSong={(t) => openConfirmModal({ kind: 'song', track: t })}
@@ -2002,6 +2353,45 @@ function RDSAppContent() {
               const currentCount = (channelPlaylists[ch.id] || []).length;
               await attachPublicTrackToChannel(user, ch, track, currentCount);
             }}
+          />
+        )}
+
+        {activeSection === 'library' && (
+          <MyLibraryView
+            currentUser={profile}
+            allSongs={publicSongs}
+            listenProgress={listenProgressList}
+            songReactions={mySongReactions}
+            playlists={myPlaylists}
+            activeTrackId={playback?.mode === 'track' ? playback.track?.id || null : null}
+            onRequireAuth={() => setAuthModalOpen(true)}
+            onResumeProgress={(item) => void handleResumeListenProgress(item)}
+            onDismissProgress={(itemId) => void handleClearListenProgress(itemId)}
+            onPlayTrack={(track, queue) => {
+              if (queue && queue.length > 0) {
+                setActiveAlbumQueue(queue);
+                void handlePlaySong(track, true);
+              } else {
+                void handlePlaySong(track);
+              }
+            }}
+            onOpenSongDetail={(t) => setActiveSongMenu(t)}
+            onReactToSong={(t, rx) => void handleSetSongReaction(t, rx)}
+            onCreatePlaylist={handleCreatePlaylist}
+            onUpdatePlaylist={async (playlistId, updates) => {
+              await updateUserPlaylist(playlistId, updates);
+              showNotice('Updated playlist.');
+            }}
+            onAddTrackToPlaylist={handleAddTrackToPlaylist}
+            onRemoveTrackFromPlaylist={async (playlist, trackId) => {
+              await removeTrackFromUserPlaylist(playlist, trackId);
+              showNotice(`Removed song from "${playlist.title}".`);
+            }}
+            onDeletePlaylist={async (playlistId) => {
+              await deleteUserPlaylist(playlistId);
+              showNotice('Deleted playlist.');
+            }}
+            onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
           />
         )}
 
@@ -2243,6 +2633,9 @@ function RDSAppContent() {
           } else if (playback?.mode === 'channel' && playback.isPlayingRequest) {
             handleFinishSongRequest(playback.channel?.id);
           } else if (playback?.mode === 'track') {
+            if (playback.track && playback.track.channelId !== 'ads') {
+              void handleClearListenProgress(playback.track.id);
+            }
             if (activeAlbumQueue.length > 0 && playback.track) {
               const idx = activeAlbumQueue.findIndex((t) => t.id === playback.track!.id);
               if (idx >= 0 && idx + 1 < activeAlbumQueue.length) {
@@ -2268,6 +2661,12 @@ function RDSAppContent() {
             void updateTrackDuration(track.id, realDurationSec);
           }
         }}
+        onProgressTick={(track, pos, dur) =>
+          handleSaveListenProgressTick(track, pos, dur, false)
+        }
+        onProgressPauseOrStop={(track, pos, dur) =>
+          handleSaveListenProgressTick(track, pos, dur, true)
+        }
       />
 
       <AuthModal
@@ -2327,6 +2726,13 @@ function RDSAppContent() {
         }
         isOwner={Boolean(user && syncedSongMenu && user.uid === syncedSongMenu.ownerId)}
         viewerIsDompinator={viewerIsDompinator}
+        isSignedIn={Boolean(user)}
+        myReaction={syncedSongMenu ? mySongReactions[syncedSongMenu.id]?.reaction || null : null}
+        playlists={myPlaylists}
+        onReactToSong={(t, rx) => void handleSetSongReaction(t, rx)}
+        onRequireAuth={() => setAuthModalOpen(true)}
+        onAddToPlaylist={handleAddTrackToPlaylist}
+        onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
         onClose={() => setActiveSongMenu(null)}
         onOpenCreatorProfile={(creatorId) => {
           const found = allUsers.find((u) => u.uid === creatorId);
@@ -2337,17 +2743,30 @@ function RDSAppContent() {
         onRequestDeleteTrack={(t) => openConfirmModal({ kind: 'song', track: t })}
         onUpdateTrack={async (track, updates) => {
           await updateTrackDetails(track, updates);
+          const nextLyrics =
+            updates.lyrics !== undefined && track.kind === 'song'
+              ? updates.lyrics.trim() || undefined
+              : track.lyrics;
+          const patchedTrack: AudioTrack = {
+            ...track,
+            title: updates.title,
+            artistOrHost: updates.artistOrHost,
+            visibility: track.kind === 'talk' ? 'channel_only' : updates.visibility,
+            coverImageURL: updates.coverImageURL || undefined,
+            lyrics: nextLyrics,
+            updatedAtMs: Date.now(),
+          };
           setTracksById((prev) => ({
             ...prev,
-            [track.id]: {
-              ...track,
-              title: updates.title,
-              artistOrHost: updates.artistOrHost,
-              visibility: track.kind === 'talk' ? 'channel_only' : updates.visibility,
-              coverImageURL: updates.coverImageURL || undefined,
-              updatedAtMs: Date.now(),
-            },
+            [track.id]: patchedTrack,
           }));
+          setFirestorePublicSongs((prev) =>
+            prev.map((t) => (t.id === track.id ? patchedTrack : t))
+          );
+          setViewingProfileSongs((prev) =>
+            prev.map((t) => (t.id === track.id ? patchedTrack : t))
+          );
+          setActiveSongMenu((prev) => (prev && prev.id === track.id ? patchedTrack : prev));
           setPlayback((prev) =>
             prev && prev.track?.id === track.id
               ? {
@@ -2357,6 +2776,7 @@ function RDSAppContent() {
                     title: updates.title,
                     artistOrHost: updates.artistOrHost,
                     coverImageURL: updates.coverImageURL || undefined,
+                    lyrics: nextLyrics,
                   },
                 }
               : prev
@@ -2397,6 +2817,28 @@ function RDSAppContent() {
         }}
       />
 
+      {activePlaylistModal && (
+        <PlaylistDetailModal
+          playlist={
+            myPlaylists.find((p) => p.id === activePlaylistModal.id) || activePlaylistModal
+          }
+          tracks={activePlaylistModal.trackIds
+            .map((id) => tracksById[id] || publicSongs.find((s) => s.id === id))
+            .filter((t): t is AudioTrack => Boolean(t))}
+          songReactions={mySongReactions}
+          onClose={() => setActivePlaylistModal(null)}
+          onPlayTrack={(track, queue) => {
+            setActiveAlbumQueue(queue && queue.length > 0 ? queue : []);
+            void handlePlaySong(track, Boolean(queue && queue.length > 0));
+          }}
+          onOpenSongDetail={(t) => {
+            setActivePlaylistModal(null);
+            setActiveSongMenu(t);
+          }}
+          onReactToSong={(t, rx) => void handleSetSongReaction(t, rx)}
+        />
+      )}
+
       <UserProfileModal
         profile={syncedViewingProfile}
         isOwnProfile={Boolean(
@@ -2413,6 +2855,8 @@ function RDSAppContent() {
           user && syncedViewingProfile && user.uid === syncedViewingProfile.uid ? myTopFans : []
         }
         favoriteChannelIds={favoriteChannelIds}
+        songReactions={mySongReactions}
+        onReactToSong={(t, rx) => void handleSetSongReaction(t, rx)}
         trueListenersByChannelId={trueListenersByChannelId}
         onOpenUserProfileByUid={(uid) => {
           const found = allUsers.find((u) => u.uid === uid);
