@@ -14,6 +14,7 @@ import {
   getDoc,
   getDocs,
   increment,
+  limit,
   onSnapshot,
   query,
   runTransaction,
@@ -48,6 +49,7 @@ import {
 } from '../lib/cooldowns';
 import { STARTER_CHANNELS } from '../lib/seedData';
 import {
+  AI_SONG_EXPIRY_MS,
   createEmptyWrappedStats,
   getUtcDateKey,
   MIN_ALBUM_SONGS,
@@ -57,6 +59,7 @@ import {
   pruneRecentStreamsMap,
   type AdBreakDurationSeconds,
   type AdSelectionMode,
+  type AiGeneratedSong,
   type Album,
   type AudioAd,
   type AudioTrack,
@@ -4958,6 +4961,329 @@ export async function fetchUserPlaylistById(playlistId: string): Promise<UserPla
     return null;
   }
 }
+
+// ============================================================================
+// AI Generated Songs (+ Create Studio; unkept songs expire after 24 hours)
+// ============================================================================
+
+function mapAiSongDoc(id: string, d: Record<string, unknown>): AiGeneratedSong {
+  return {
+    id,
+    userId: String(d.userId || ''),
+    title: String(d.title || 'Untitled AI Track'),
+    prompt: String(d.prompt || ''),
+    lyrics: String(d.lyrics || ''),
+    vocalLanguage: String(d.vocalLanguage || 'sv'),
+    modelId: String(d.modelId || 'acestep-v15-xl-turbo'),
+    durationSeconds: Number(d.durationSeconds || 0),
+    bpm: Math.max(0, Math.round(Number(d.bpm || 0))),
+    seed: String(d.seed || '-1'),
+    fileName: String(d.fileName || 'ai_song.mp3'),
+    mimeType: String(d.mimeType || 'audio/mpeg'),
+    fileSizeBytes: Math.max(0, Math.round(Number(d.fileSizeBytes || 0))),
+    storageMode: d.storageMode === 'local_indexeddb' ? 'local_indexeddb' : 'firestore_chunks',
+    chunkCount: Math.max(0, Math.round(Number(d.chunkCount || 0))),
+    isKept: d.isKept === true,
+    expiresAtMs: Number(d.expiresAtMs || 0),
+    publishedTrackId: d.publishedTrackId ? String(d.publishedTrackId) : undefined,
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
+function normalizeAiMimeType(mime: string, fileName: string): string {
+  const lower = (mime || '').toLowerCase();
+  if (lower.includes('flac') || fileName.toLowerCase().endsWith('.flac')) return 'audio/flac';
+  if (lower.includes('wav') || fileName.toLowerCase().endsWith('.wav')) return 'audio/wav';
+  if (lower.includes('mp4') || lower.includes('m4a') || fileName.toLowerCase().endsWith('.m4a')) return 'audio/mp4';
+  if (lower === 'audio/mp3') return 'audio/mp3';
+  return 'audio/mpeg';
+}
+
+export function subscribeMyAiSongs(
+  uid: string,
+  onData: (songs: AiGeneratedSong[]) => void
+): Unsubscribe {
+  const path = `users/${uid}/aiSongs`;
+  const q = query(collection(db, 'users', uid, 'aiSongs'), where('userId', '==', uid), limit(60));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((docSnap) => mapAiSongDoc(docSnap.id, docSnap.data()))
+        .sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export async function saveGeneratedAiSong(
+  uid: string,
+  input: {
+    title: string;
+    prompt: string;
+    lyrics: string;
+    vocalLanguage: string;
+    modelId: string;
+    durationSeconds: number;
+    bpm: number;
+    seed: string;
+    blob: Blob;
+    fileName: string;
+    mimeType: string;
+  }
+): Promise<AiGeneratedSong> {
+  const songId = makeId('aisong');
+  const cleanTitle = input.title.trim().slice(0, 100) || 'Untitled AI Track';
+  const cleanPrompt = input.prompt.trim().slice(0, 1000) || 'music';
+  const cleanLyrics = input.lyrics.slice(0, 20000);
+  const cleanLang = (input.vocalLanguage || 'sv').trim().slice(0, 16) || 'sv';
+  const cleanModel = (input.modelId || 'acestep-v15-xl-turbo').trim().slice(0, 64);
+  const cleanSeed = (input.seed || '-1').trim().slice(0, 32);
+  const cleanFileName = (input.fileName || 'ai_song.mp3').slice(0, 140).padEnd(5, '0');
+  const normalizedMime = normalizeAiMimeType(input.mimeType, cleanFileName);
+  const file = new File([input.blob], cleanFileName, { type: normalizedMime });
+  const durationSeconds = Math.max(0, Math.min(600, Number(input.durationSeconds || 0)));
+  const bpm = Math.max(0, Math.min(300, Math.round(Number(input.bpm || 0))));
+  const now = Date.now();
+  const expiresAtMs = now + AI_SONG_EXPIRY_MS;
+
+  await saveAudioBlobLocally(`ai_${songId}`, input.blob);
+
+  const chunks = await fileToBase64Chunks(file);
+  const canUseFirestoreChunks =
+    input.blob.size <= MAX_FIRESTORE_AUDIO_BYTES &&
+    chunks.length > 0 &&
+    chunks.length <= MAX_FIRESTORE_CHUNKS;
+
+  const storageMode: AiGeneratedSong['storageMode'] = canUseFirestoreChunks
+    ? 'firestore_chunks'
+    : 'local_indexeddb';
+  const chunkCount = canUseFirestoreChunks ? chunks.length : 0;
+  const docPath = `users/${uid}/aiSongs/${songId}`;
+
+  try {
+    await setDoc(doc(db, 'users', uid, 'aiSongs', songId), {
+      id: songId,
+      userId: uid,
+      title: cleanTitle,
+      prompt: cleanPrompt,
+      lyrics: cleanLyrics,
+      vocalLanguage: cleanLang,
+      modelId: cleanModel,
+      durationSeconds,
+      bpm,
+      seed: cleanSeed,
+      fileName: cleanFileName,
+      mimeType: normalizedMime,
+      fileSizeBytes: Math.max(0, Math.min(68157440, input.blob.size)),
+      storageMode,
+      chunkCount,
+      isKept: false,
+      expiresAtMs,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (canUseFirestoreChunks) {
+      const BATCH_SIZE = 5;
+      for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
+        const batch = writeBatch(db);
+        for (let j = i; j < Math.min(i + BATCH_SIZE, chunks.length); j++) {
+          const chunkId = `chunk_${j}`;
+          batch.set(doc(db, 'users', uid, 'aiSongs', songId, 'chunks', chunkId), {
+            songId,
+            userId: uid,
+            index: j,
+            dataBase64: chunks[j],
+          });
+        }
+        await batch.commit();
+      }
+    }
+
+    return {
+      id: songId,
+      userId: uid,
+      title: cleanTitle,
+      prompt: cleanPrompt,
+      lyrics: cleanLyrics,
+      vocalLanguage: cleanLang,
+      modelId: cleanModel,
+      durationSeconds,
+      bpm,
+      seed: cleanSeed,
+      fileName: cleanFileName,
+      mimeType: normalizedMime,
+      fileSizeBytes: input.blob.size,
+      storageMode,
+      chunkCount,
+      isKept: false,
+      expiresAtMs,
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, docPath);
+    throw error;
+  }
+}
+
+export async function setAiSongKept(
+  uid: string,
+  songId: string,
+  keep: boolean
+): Promise<void> {
+  const path = `users/${uid}/aiSongs/${songId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'aiSongs', songId), {
+      isKept: keep,
+      expiresAtMs: keep ? 0 : Date.now() + AI_SONG_EXPIRY_MS,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
+export async function renameAiSong(
+  uid: string,
+  songId: string,
+  title: string
+): Promise<void> {
+  const cleanTitle = title.trim().slice(0, 100);
+  if (!cleanTitle) throw new Error('Title cannot be empty.');
+  const path = `users/${uid}/aiSongs/${songId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'aiSongs', songId), {
+      title: cleanTitle,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+    throw error;
+  }
+}
+
+export async function deleteAiSong(uid: string, songId: string): Promise<void> {
+  const path = `users/${uid}/aiSongs/${songId}`;
+  try {
+    const chunksSnap = await getDocs(collection(db, 'users', uid, 'aiSongs', songId, 'chunks'));
+    const chunkRefs = chunksSnap.docs.map((c) => c.ref);
+    for (let i = 0; i < chunkRefs.length; i += 250) {
+      const batch = writeBatch(db);
+      chunkRefs.slice(i, i + 250).forEach((ref) => batch.delete(ref));
+      await batch.commit();
+    }
+    await deleteDoc(doc(db, 'users', uid, 'aiSongs', songId));
+    await deleteLocalAudioBlob(`ai_${songId}`);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+    throw error;
+  }
+}
+
+export async function cleanupExpiredAiSongs(uid: string): Promise<number> {
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'aiSongs'),
+      where('userId', '==', uid),
+      where('isKept', '==', false),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    const now = Date.now();
+    let deletedCount = 0;
+    for (const docSnap of snap.docs) {
+      const d = docSnap.data();
+      const expiresAtMs = Number(d.expiresAtMs || 0);
+      if (expiresAtMs > 0 && expiresAtMs <= now) {
+        await deleteAiSong(uid, docSnap.id);
+        deletedCount++;
+      }
+    }
+    return deletedCount;
+  } catch {
+    return 0;
+  }
+}
+
+export async function resolveAiSongAudioBlob(song: AiGeneratedSong): Promise<Blob | null> {
+  const cached = await getLocalAudioBlob(`ai_${song.id}`);
+  if (cached && cached.size > 0) {
+    return cached;
+  }
+  if (song.storageMode !== 'firestore_chunks' || song.chunkCount <= 0) {
+    return null;
+  }
+  try {
+    const q = query(
+      collection(db, 'users', song.userId, 'aiSongs', song.id, 'chunks'),
+      where('userId', '==', song.userId)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return null;
+    const sorted = snap.docs
+      .map((d) => ({
+        index: Number(d.data().index || 0),
+        dataBase64: String(d.data().dataBase64 || ''),
+      }))
+      .sort((a, b) => a.index - b.index);
+    const blob = base64ChunksToBlob(
+      sorted.map((c) => c.dataBase64),
+      song.mimeType || 'audio/mpeg'
+    );
+    if (blob.size > 0) {
+      await saveAudioBlobLocally(`ai_${song.id}`, blob);
+      return blob;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function publishAiSongToDompify(
+  user: User,
+  profile: UserProfile,
+  song: AiGeneratedSong,
+  options?: { title?: string; artist?: string; visibility?: TrackVisibility }
+): Promise<AudioTrack> {
+  const blob = await resolveAiSongAudioBlob(song);
+  if (!blob) {
+    throw new Error('Audio data could not be loaded for publishing.');
+  }
+  const mp3Name = song.fileName.toLowerCase().endsWith('.mp3')
+    ? song.fileName
+    : `${song.fileName.replace(/\.[^.]+$/, '')}.mp3`;
+  const file = new File([blob], mp3Name, { type: 'audio/mpeg' });
+  const track = await uploadSongToProfile(
+    user,
+    profile,
+    file,
+    (options?.title || song.title).trim(),
+    (options?.artist || profile.username).trim(),
+    options?.visibility || 'public'
+  );
+  if (song.lyrics && song.lyrics.trim()) {
+    await updateTrackDetails(track, {
+      title: track.title,
+      artistOrHost: track.artistOrHost,
+      visibility: track.visibility,
+      lyrics: song.lyrics.trim(),
+    });
+    track.lyrics = song.lyrics.trim();
+  }
+  await updateDoc(doc(db, 'users', user.uid, 'aiSongs', song.id), {
+    publishedTrackId: track.id,
+    isKept: true,
+    updatedAt: serverTimestamp(),
+  });
+  return track;
+}
+
 
 
 

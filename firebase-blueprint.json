@@ -1651,6 +1651,145 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AiGeneratedSong": {
+      "title": "AiGeneratedSong",
+      "description": "Account-saved AI-generated song created in + Create. Unkept songs expire after 24 hours unless user presses KEEP.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "lyrics": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "vocalLanguage": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 16
+        },
+        "modelId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "bpm": {
+          "type": "integer"
+        },
+        "seed": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 140
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["audio/mpeg", "audio/mp3", "audio/flac", "audio/wav", "audio/mp4"]
+        },
+        "fileSizeBytes": {
+          "type": "integer"
+        },
+        "storageMode": {
+          "type": "string",
+          "enum": ["firestore_chunks", "local_indexeddb"]
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "isKept": {
+          "type": "boolean"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "publishedTrackId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "title",
+        "prompt",
+        "lyrics",
+        "vocalLanguage",
+        "modelId",
+        "durationSeconds",
+        "bpm",
+        "seed",
+        "fileName",
+        "mimeType",
+        "fileSizeBytes",
+        "storageMode",
+        "chunkCount",
+        "isKept",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AiSongChunk": {
+      "title": "AiSongChunk",
+      "description": "Base64-encoded audio chunk for an account-saved AI-generated song",
+      "type": "object",
+      "properties": {
+        "songId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "index": {
+          "type": "integer"
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 800000
+        }
+      },
+      "required": ["songId", "userId", "index", "dataBase64"]
     }
   },
   "firestore": {
@@ -1685,6 +1824,14 @@
     "/users/{userId}/wrapped/{docId}": {
       "schema": { "$ref": "#/entities/UserWrappedStats" },
       "description": "Private Dompify WRAPPED listening analytics for userId"
+    },
+    "/users/{userId}/aiSongs/{songId}": {
+      "schema": { "$ref": "#/entities/AiGeneratedSong" },
+      "description": "User's AI-generated songs created via + Create (unkept expire after 24 hours)"
+    },
+    "/users/{userId}/aiSongs/{songId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AiSongChunk" },
+      "description": "Chunked base64 audio payloads for user's AI-generated songs"
     },
     "/tasteProfiles/{userId}": {
       "schema": { "$ref": "#/entities/TasteProfile" },

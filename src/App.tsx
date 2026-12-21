@@ -96,7 +96,14 @@ import {
   subscribeChannelSongRequestVotes,
   subscribeChannelSongRequests,
   subscribeChannelTracksAndPlaylist,
+  cleanupExpiredAiSongs,
+  deleteAiSong,
+  publishAiSongToDompify,
+  renameAiSong,
+  saveGeneratedAiSong,
+  setAiSongKept,
   subscribeMyActiveWarnings,
+  subscribeMyAiSongs,
   subscribeMyChannels,
   subscribeMyFavoriteChannelIds,
   subscribeMyListenProgress,
@@ -135,6 +142,7 @@ import {
   createEmptyWrappedStats,
   getTrendingTop30Songs,
   normalizeAdBreakSeconds,
+  type AiGeneratedSong,
   type Album,
   type AudioAd,
   type AudioTrack,
@@ -162,6 +170,7 @@ import { AuthModal } from './components/AuthModal';
 import { ChannelDashboard } from './components/ChannelDashboard';
 import { ChannelDetailModal } from './components/ChannelDetailModal';
 import { ConfirmActionModal } from './components/ConfirmActionModal';
+import { CreateView } from './components/CreateView';
 import { DiscoverView } from './components/DiscoverView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LeaderboardView } from './components/LeaderboardView';
@@ -221,6 +230,7 @@ function RDSAppContent() {
     loadLocalListenProgress('guest')
   );
   const [myPlaylists, setMyPlaylists] = useState<UserPlaylist[]>([]);
+  const [myAiSongs, setMyAiSongs] = useState<AiGeneratedSong[]>([]);
   const [activePlaylistModal, setActivePlaylistModal] = useState<UserPlaylist | null>(null);
   const lastProgressFirestoreSaveRef = useRef<{ itemId: string; atMs: number } | null>(null);
 
@@ -415,6 +425,7 @@ function RDSAppContent() {
       setMySongReactions({});
       setListenProgressList(loadLocalListenProgress('guest'));
       setMyPlaylists([]);
+      setMyAiSongs([]);
       setActiveWarnings([]);
       setWrappedStats(loadLocalWrappedStats('guest'));
       return;
@@ -426,7 +437,9 @@ function RDSAppContent() {
     const unsubReactions = subscribeMySongReactions(user.uid, setMySongReactions);
     const unsubProgress = subscribeMyListenProgress(user.uid, setListenProgressList);
     const unsubPlaylists = subscribeMyPlaylists(user.uid, setMyPlaylists);
+    const unsubAiSongs = subscribeMyAiSongs(user.uid, setMyAiSongs);
     const unsubWarns = subscribeMyActiveWarnings(user.uid, setActiveWarnings);
+    void cleanupExpiredAiSongs(user.uid);
     const unsubWrapped = subscribeMyWrappedStats(user.uid, (nextWrapped) => {
       setWrappedStats(nextWrapped);
       if (nextWrapped.totalListens > 0) {
@@ -439,6 +452,7 @@ function RDSAppContent() {
       unsubReactions();
       unsubProgress();
       unsubPlaylists();
+      unsubAiSongs();
       unsubWarns();
       unsubWrapped();
     };
@@ -2392,6 +2406,51 @@ function RDSAppContent() {
               showNotice('Deleted playlist.');
             }}
             onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
+          />
+        )}
+
+        {activeSection === 'create' && (
+          <CreateView
+            currentUser={profile}
+            aiSongs={myAiSongs}
+            nowMs={nowMs}
+            onRequireAuth={() => setAuthModalOpen(true)}
+            onSaveGeneratedSong={async (input) => {
+              if (!user) throw new Error('Sign in required.');
+              return saveGeneratedAiSong(user.uid, input);
+            }}
+            onToggleKeep={async (song, keep) => {
+              if (!user) return;
+              await setAiSongKept(user.uid, song.id, keep);
+              showNotice(
+                keep
+                  ? `Kept "${song.title}" permanently!`
+                  : `"${song.title}" will auto-delete in 24 hours unless kept.`
+              );
+            }}
+            onRenameSong={async (song, newTitle) => {
+              if (!user) return;
+              await renameAiSong(user.uid, song.id, newTitle);
+              showNotice(`Renamed to "${newTitle}".`);
+            }}
+            onDeleteSong={async (song) => {
+              if (!user) return;
+              await deleteAiSong(user.uid, song.id);
+              showNotice(`Deleted "${song.title}".`);
+            }}
+            onPublishSong={async (song) => {
+              if (!user || !profile) throw new Error('Sign in required.');
+              const published = await publishAiSongToDompify(user, profile, song, {
+                visibility: 'public',
+              });
+              return published;
+            }}
+            onOpenPublishedSong={async (trackId) => {
+              const found =
+                publicSongs.find((t) => t.id === trackId) || (await fetchTrackById(trackId));
+              if (found) setActiveSongMenu(found);
+            }}
+            onNotify={showNotice}
           />
         )}
 

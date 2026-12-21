@@ -582,3 +582,29 @@ export interface UserPlaylist {
   createdAtMs: number;
   updatedAtMs: number;
 }
+
+export const AI_SONG_EXPIRY_MS = 24 * 60 * 60 * 1000; // 1 day unless user clicks KEEP
+
+export interface AiGeneratedSong {
+  id: string;
+  userId: string;
+  title: string;
+  prompt: string;
+  lyrics: string;
+  vocalLanguage: string;
+  modelId: string;
+  durationSeconds: number;
+  bpm: number;
+  seed: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  storageMode: 'firestore_chunks' | 'local_indexeddb';
+  chunkCount: number;
+  isKept: boolean;
+  expiresAtMs: number;
+  publishedTrackId?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
