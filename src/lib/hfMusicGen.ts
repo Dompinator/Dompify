@@ -434,7 +434,8 @@ function friendlyGradioError(raw: string, engineLabel: string): string {
     return `${engineLabel} requires more ZeroGPU time than anonymous guests allow. Add a free Hugging Face token (or PRO) under Advanced Options, or switch to ACE-Step 1.5 XL / DiffRhythm 2.`;
   }
   if (lower.includes('zerogpu') || lower.includes('quota') || lower.includes('exceeded')) {
-    return `Free Hugging Face ZeroGPU limit reached for ${engineLabel}. Add a free HF token under Advanced Options for more quota, or try again later.`;
+    const clean = msg.replace(/\s+/g, ' ').slice(0, 220);
+    return `${clean} (Tip: add a free HF token under Advanced Options for your own quota, or try DiffRhythm 2 which uses half the GPU time.)`;
   }
   if (lower.includes('queue') && lower.includes('full')) {
     return `${engineLabel} queue is full right now. Try again in a minute or switch to another engine.`;
