@@ -1,66 +1,99 @@
-export const ACE_STEP_SPACE_HOST = 'https://ace-music-ace-step-v1-5.hf.space';
+import * as lamejs from '@breezystack/lamejs';
+
+export const HEARTMULA_SPACE_HOST = 'https://mrfakename-heartmula.hf.space';
+const HEARTMULA_FN_INDEX = 1; // /generate_music (verified live: 6 params, 0 hidden states)
 const HF_TOKEN_STORAGE_KEY = 'dompify_hf_token_v1';
 
-export type AceStepModelId = 'acestep-v15-xl-turbo' | 'acestep-v15-turbo';
+export type MusicModelId = 'heartmula-standard' | 'heartmula-expressive' | 'heartmula-focused';
 
 export interface VocalLanguageOption {
   code: string;
   label: string;
+  tagHint: string;
 }
 
 export const VOCAL_LANGUAGE_OPTIONS: VocalLanguageOption[] = [
-  { code: 'sv', label: 'Swedish (Svenska)' },
-  { code: 'en', label: 'English' },
-  { code: 'unknown', label: 'Auto-Detect' },
-  { code: 'no', label: 'Norwegian (Norsk)' },
-  { code: 'da', label: 'Danish (Dansk)' },
-  { code: 'fi', label: 'Finnish (Suomi)' },
-  { code: 'de', label: 'German (Deutsch)' },
-  { code: 'es', label: 'Spanish (Español)' },
-  { code: 'fr', label: 'French (Français)' },
-  { code: 'it', label: 'Italian (Italiano)' },
-  { code: 'pt', label: 'Portuguese' },
-  { code: 'nl', label: 'Dutch' },
-  { code: 'pl', label: 'Polish' },
-  { code: 'ja', label: 'Japanese' },
-  { code: 'ko', label: 'Korean' },
-  { code: 'zh', label: 'Chinese' },
+  { code: 'sv', label: 'Swedish (Svenska)', tagHint: 'swedish' },
+  { code: 'en', label: 'English', tagHint: 'english' },
+  { code: 'unknown', label: 'Auto-Detect', tagHint: '' },
+  { code: 'no', label: 'Norwegian (Norsk)', tagHint: 'norwegian' },
+  { code: 'da', label: 'Danish (Dansk)', tagHint: 'danish' },
+  { code: 'fi', label: 'Finnish (Suomi)', tagHint: 'finnish' },
+  { code: 'de', label: 'German (Deutsch)', tagHint: 'german' },
+  { code: 'es', label: 'Spanish (Español)', tagHint: 'spanish' },
+  { code: 'fr', label: 'French (Français)', tagHint: 'french' },
+  { code: 'it', label: 'Italian (Italiano)', tagHint: 'italian' },
+  { code: 'pt', label: 'Portuguese', tagHint: 'portuguese' },
+  { code: 'nl', label: 'Dutch', tagHint: 'dutch' },
+  { code: 'pl', label: 'Polish', tagHint: 'polish' },
+  { code: 'ja', label: 'Japanese', tagHint: 'japanese' },
+  { code: 'ko', label: 'Korean', tagHint: 'korean' },
+  { code: 'zh', label: 'Chinese', tagHint: 'chinese' },
 ];
 
-export const ACE_STEP_MODELS: { id: AceStepModelId; label: string; hint: string }[] = [
-  { id: 'acestep-v15-xl-turbo', label: 'ACE-Step 1.5 XL Turbo', hint: 'Best quality (recommended)' },
-  { id: 'acestep-v15-turbo', label: 'ACE-Step 1.5 Turbo', hint: 'Faster & lighter' },
+export const MUSIC_MODEL_PRESETS: {
+  id: MusicModelId;
+  label: string;
+  hint: string;
+  temperature: number;
+  topk: number;
+  cfgScale: number;
+}[] = [
+  {
+    id: 'heartmula-standard',
+    label: 'HeartMuLa Balanced',
+    hint: 'Best all-rounder',
+    temperature: 1.0,
+    topk: 50,
+    cfgScale: 1.5,
+  },
+  {
+    id: 'heartmula-expressive',
+    label: 'HeartMuLa Expressive',
+    hint: 'More creative & dynamic',
+    temperature: 1.15,
+    topk: 65,
+    cfgScale: 1.3,
+  },
+  {
+    id: 'heartmula-focused',
+    label: 'HeartMuLa Focused',
+    hint: 'Tighter lyrics adherence',
+    temperature: 0.85,
+    topk: 40,
+    cfgScale: 1.9,
+  },
 ];
 
 export const STYLE_PRESETS: { label: string; prompt: string; bpm: number }[] = [
   {
     label: 'Swedish Pop',
-    prompt: 'swedish pop, modern radio production, catchy synth hooks, punchy drums, warm bass, clear expressive vocals',
+    prompt: 'pop,synth,upbeat,catchy,warm bass,drums,clear vocals',
     bpm: 118,
   },
   {
     label: 'Indie Rock',
-    prompt: 'indie rock, bright electric guitars, live drums, melodic bassline, emotional vocals, nostalgic summer feel',
+    prompt: 'indie rock,electric guitar,drums,bass,emotional,nostalgic',
     bpm: 126,
   },
   {
     label: 'Electronic',
-    prompt: 'melodic electronic dance, soaring supersaw chords, crisp sidechained bass, energetic four-on-the-floor beat',
+    prompt: 'electronic,dance,synth,energetic,driving beat,uplifting',
     bpm: 128,
   },
   {
     label: 'Acoustic Ballad',
-    prompt: 'intimate acoustic ballad, fingerpicked guitar, soft piano chords, gentle strings, warm heartfelt vocals',
+    prompt: 'acoustic,guitar,piano,soft,emotional,ballad,warm vocals',
     bpm: 82,
   },
   {
     label: 'Hip-Hop / Rap',
-    prompt: 'modern melodic hip-hop, deep 808 bass, crisp trap hi-hats, moody atmospheric keys, rhythmic confident flow',
+    prompt: 'hip-hop,rap,808 bass,trap drums,atmospheric keys,rhythmic',
     bpm: 94,
   },
   {
     label: 'Hardstyle',
-    prompt: 'euphoric hardstyle, massive distorted kick, uplifting anthemic lead synth, cinematic breakdown, energetic build',
+    prompt: 'hardstyle,electronic,energetic,distorted kick,anthemic synth,euphoric',
     bpm: 150,
   },
 ];
@@ -90,14 +123,14 @@ export interface GenerateAiMusicInput {
   prompt: string;
   lyrics: string;
   vocalLanguage: string;
-  modelId: AceStepModelId;
+  modelId: MusicModelId;
   durationSeconds: number;
   bpm: number;
   seed?: string;
   instrumental?: boolean;
   hfToken?: string;
   signal?: AbortSignal;
-  onStatus?: (message: string) => void;
+  onStatus?: (message: string, progressPct?: number | null) => void;
 }
 
 export interface GeneratedAiMusicResult {
@@ -116,31 +149,111 @@ interface GradioFileLike {
   mime_type?: string | null;
 }
 
-function measureAudioBlobDuration(blob: Blob, fallbackDuration: number): Promise<number> {
-  return new Promise((resolve) => {
-    try {
-      const url = URL.createObjectURL(blob);
-      const audio = new Audio();
-      audio.preload = 'metadata';
-      const done = (val: number) => {
-        audio.src = '';
-        URL.revokeObjectURL(url);
-        resolve(Number.isFinite(val) && val > 0 ? Math.round(val * 10) / 10 : fallbackDuration);
-      };
-      const timer = setTimeout(() => done(fallbackDuration), 6000);
-      audio.onloadedmetadata = () => {
-        clearTimeout(timer);
-        done(audio.duration);
-      };
-      audio.onerror = () => {
-        clearTimeout(timer);
-        done(fallbackDuration);
-      };
-      audio.src = url;
-    } catch {
-      resolve(fallbackDuration);
+interface GradioQueueEvent {
+  msg?: string;
+  event_id?: string;
+  rank?: number;
+  queue_size?: number;
+  log?: string;
+  title?: string;
+  success?: boolean;
+  progress_data?: { index?: number | null; length?: number | null; desc?: string | null }[];
+  output?: {
+    data?: unknown[];
+    error?: string | null;
+    title?: string | null;
+  };
+}
+
+function makeSessionHash(): string {
+  const bytes = new Uint8Array(8);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function floatToInt16Pcm(input: Float32Array): Int16Array {
+  const out = new Int16Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const s = Math.max(-1, Math.min(1, input[i]));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out;
+}
+
+async function convertAudioBlobToMp3(
+  rawBlob: Blob,
+  fallbackDuration: number
+): Promise<{ blob: Blob; durationSeconds: number }> {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) {
+    return { blob: rawBlob, durationSeconds: fallbackDuration };
+  }
+
+  const ctx = new AudioCtx();
+  try {
+    const arrBuf = await rawBlob.arrayBuffer();
+    const audioBuf = await ctx.decodeAudioData(arrBuf.slice(0));
+    const sampleRate = audioBuf.sampleRate;
+    const channels = audioBuf.numberOfChannels >= 2 ? 2 : 1;
+    const left = floatToInt16Pcm(audioBuf.getChannelData(0));
+    const right = channels === 2 ? floatToInt16Pcm(audioBuf.getChannelData(1)) : null;
+
+    const Mp3EncoderCtor = lamejs.Mp3Encoder as unknown as new (
+      channels: number,
+      samplerate: number,
+      kbps: number
+    ) => {
+      encodeBuffer: (left: Int16Array, right?: Int16Array) => Int8Array;
+      flush: () => Int8Array;
+    };
+
+    const encoder = new Mp3EncoderCtor(channels, sampleRate, 128);
+    const blockSize = 1152;
+    const chunks: BlobPart[] = [];
+
+    for (let i = 0; i < left.length; i += blockSize) {
+      const lChunk = left.subarray(i, i + blockSize);
+      const rChunk = right ? right.subarray(i, i + blockSize) : undefined;
+      const encoded =
+        channels === 2 && rChunk ? encoder.encodeBuffer(lChunk, rChunk) : encoder.encodeBuffer(lChunk);
+      if (encoded.length > 0) {
+        chunks.push(new Uint8Array(encoded));
+      }
+      // Yield occasionally so the UI stays responsive during long tracks
+      if ((i / blockSize) % 250 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
     }
-  });
+
+    const flushed = encoder.flush();
+    if (flushed.length > 0) {
+      chunks.push(new Uint8Array(flushed));
+    }
+
+    const mp3Blob = new Blob(chunks, { type: 'audio/mpeg' });
+    const measuredDuration =
+      Number.isFinite(audioBuf.duration) && audioBuf.duration > 0
+        ? Math.round(audioBuf.duration * 10) / 10
+        : fallbackDuration;
+    return {
+      blob: mp3Blob.size > 500 ? mp3Blob : rawBlob,
+      durationSeconds: measuredDuration,
+    };
+  } catch {
+    return { blob: rawBlob, durationSeconds: fallbackDuration };
+  } finally {
+    try {
+      await ctx.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
 }
 
 function extractAudioUrlFromOutput(item: unknown): { url: string; fileName: string; mimeType: string } | null {
@@ -148,30 +261,24 @@ function extractAudioUrlFromOutput(item: unknown): { url: string; fileName: stri
   const fileObj = item as GradioFileLike;
   let url = typeof fileObj.url === 'string' ? fileObj.url.trim() : '';
   if (!url && typeof fileObj.path === 'string' && fileObj.path.trim()) {
-    const cleanPath = fileObj.path.trim();
-    url = `${ACE_STEP_SPACE_HOST}/gradio_api/file=${encodeURIComponent(cleanPath)}`;
+    url = `${HEARTMULA_SPACE_HOST}/gradio_api/file=${encodeURIComponent(fileObj.path.trim())}`;
   }
   if (!url) return null;
   if (url.startsWith('/')) {
-    url = `${ACE_STEP_SPACE_HOST}${url}`;
+    url = `${HEARTMULA_SPACE_HOST}${url}`;
   }
-  const rawName = (fileObj.orig_name || fileObj.path || 'ai_song.mp3').split('/').pop() || 'ai_song.mp3';
-  const ext = rawName.toLowerCase().endsWith('.flac')
-    ? 'flac'
-    : rawName.toLowerCase().endsWith('.wav')
-      ? 'wav'
-      : 'mp3';
+  const rawName = (fileObj.orig_name || fileObj.path || 'ai_song.wav').split('/').pop() || 'ai_song.wav';
   const mimeType =
     fileObj.mime_type && fileObj.mime_type.startsWith('audio/')
       ? fileObj.mime_type
-      : ext === 'flac'
-        ? 'audio/flac'
-        : ext === 'wav'
-          ? 'audio/wav'
-          : 'audio/mpeg';
+      : rawName.toLowerCase().endsWith('.mp3')
+        ? 'audio/mpeg'
+        : rawName.toLowerCase().endsWith('.flac')
+          ? 'audio/flac'
+          : 'audio/wav';
   return {
     url,
-    fileName: rawName.includes('.') ? rawName : `${rawName}.${ext}`,
+    fileName: rawName,
     mimeType,
   };
 }
@@ -179,8 +286,13 @@ function extractAudioUrlFromOutput(item: unknown): { url: string; fileName: stri
 function friendlyGradioError(raw: string): string {
   const msg = (raw || '').trim();
   const lower = msg.toLowerCase();
+  if (!msg || lower === 'null' || lower === 'undefined') {
+    return 'The free Hugging Face GPU rejected the request right now. Wait a few seconds and try again.';
+  }
   if (lower.includes('zerogpu') || lower.includes('quota') || lower.includes('exceeded')) {
-    return 'The free Hugging Face Space daily GPU limit was reached. Wait a bit and retry, or add a free Hugging Face token under Advanced Options.';
+    return msg.includes('ZeroGPU')
+      ? msg
+      : 'The free Hugging Face Space daily GPU limit was reached. Wait a bit or add a free Hugging Face token under Advanced Options.';
   }
   if (lower.includes('queue') && lower.includes('full')) {
     return 'The free Hugging Face Space queue is full right now. Please try again in a minute.';
@@ -189,82 +301,64 @@ function friendlyGradioError(raw: string): string {
     return 'Too many requests to the free Hugging Face Space. Please wait a minute and try again.';
   }
   if (lower.includes('failed to fetch') || lower.includes('networkerror')) {
-    return 'Could not reach the Hugging Face Space right now. It may be sleeping or restarting—try again in a moment.';
+    return 'Could not reach the Hugging Face Space right now. It may be restarting—try again in a moment.';
   }
-  if (lower.includes('401') || lower.includes('invalid') && lower.includes('token')) {
+  if (lower.includes('401') || (lower.includes('invalid') && lower.includes('token'))) {
     return 'Your Hugging Face token was rejected. Clear it or enter a valid token under Advanced Options.';
   }
-  return msg ? msg.slice(0, 260) : 'Generation failed on the Hugging Face Space. Please try again.';
+  return msg.slice(0, 280);
 }
 
-export async function generateMusicWithAceStep(
+function buildTagsString(
+  prompt: string,
+  vocalLanguage: string,
+  bpm: number,
+  instrumental: boolean
+): string {
+  const parts = prompt
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (instrumental) {
+    if (!parts.some((p) => p.toLowerCase() === 'instrumental')) {
+      parts.push('instrumental');
+    }
+  } else {
+    const langOpt = VOCAL_LANGUAGE_OPTIONS.find((l) => l.code === vocalLanguage);
+    if (langOpt?.tagHint && !parts.some((p) => p.toLowerCase().includes(langOpt.tagHint))) {
+      parts.push(langOpt.tagHint);
+    }
+  }
+  if (bpm > 0 && !parts.some((p) => p.toLowerCase().includes('bpm'))) {
+    parts.push(`${Math.round(bpm)} bpm`);
+  }
+  return parts.join(',').slice(0, 500) || 'pop';
+}
+
+export async function generateMusicWithHeartMuLa(
   input: GenerateAiMusicInput
 ): Promise<GeneratedAiMusicResult> {
-  const prompt = input.prompt.trim();
-  const lyrics = input.instrumental ? '[Instrumental]' : input.lyrics.trim();
-  if (!prompt) {
+  const rawPrompt = input.prompt.trim();
+  if (!rawPrompt) {
     throw new Error('Please describe the style or genre of your song.');
   }
 
-  const duration = Math.max(15, Math.min(240, Math.round(input.durationSeconds || 90)));
-  const bpm = Math.max(0, Math.min(300, Math.round(input.bpm || 0)));
-  const seedRaw = (input.seed || '').trim();
-  const useRandomSeed = !seedRaw || seedRaw === '-1';
-  const vocalLang = input.instrumental ? 'unknown' : input.vocalLanguage || 'sv';
+  const lyrics = input.instrumental ? '[Instrumental]' : input.lyrics.trim();
+  const duration = Math.max(15, Math.min(180, Math.round(input.durationSeconds || 90)));
+  const tags = buildTagsString(rawPrompt, input.vocalLanguage, input.bpm, Boolean(input.instrumental));
+  const preset =
+    MUSIC_MODEL_PRESETS.find((m) => m.id === input.modelId) || MUSIC_MODEL_PRESETS[0];
 
-  // Exact 49-argument payload verified against ACE-Music/Ace-Step-v1.5 /gradio_api/info (Gradio 6.2.0)
   const payloadArgs: unknown[] = [
-    input.modelId, // 0: selected_model
-    'custom', // 1: generation_mode
-    '', // 2: simple_query_input
-    vocalLang, // 3: simple_vocal_language
-    prompt, // 4: Prompt
-    lyrics, // 5: Lyrics
-    bpm, // 6: BPM (optional, 0 = auto)
-    '', // 7: Key Signature (optional)
-    '', // 8: Time Signature (optional)
-    vocalLang, // 9: Vocal Language
-    8, // 10: DiT Inference Steps (turbo default = 8)
-    7, // 11: guidance_scale
-    useRandomSeed, // 12: Random Seed
-    useRandomSeed ? '-1' : seedRaw, // 13: Seed
-    null, // 14: Reference Audio (optional)
-    duration, // 15: Audio Duration (seconds)
-    1, // 16: batch size (1 for faster generation & lower ZeroGPU usage)
-    null, // 17: Source Audio
-    null, // 18: Audio Codes
-    0, // 19: Start (seconds)
-    -1, // 20: End (seconds, -1 for end)
-    'Fill the audio semantic mask based on the given conditions:', // 21: instruction
-    1, // 22: audio_cover_strength
-    'text2music', // 23: task_type
-    false, // 24: use_adg
-    0, // 25: cfg_interval_start
-    1, // 26: cfg_interval_end
-    3, // 27: shift
-    'ode', // 28: infer_method
-    '', // 29: custom_timesteps
-    'mp3', // 30: audio_format
-    0.85, // 31: lm_temperature
-    true, // 32: think_checkbox
-    2, // 33: lm_cfg_scale
-    0, // 34: lm_top_k
-    0.9, // 35: lm_top_p
-    'NO USER INPUT', // 36: lm_negative_prompt
-    true, // 37: use_cot_metas
-    true, // 38: use_cot_caption
-    true, // 39: use_cot_language
-    false, // 40: constrained_decoding_debug (param_41)
-    true, // 41: allow_lm_batch (param_42)
-    false, // 42: auto_score (param_43)
-    false, // 43: auto_lrc (param_44)
-    0.5, // 44: score_scale (param_45)
-    8, // 45: lm_batch_chunk_size (param_46)
-    null, // 46: track_name (param_47)
-    [], // 47: complete_track_classes (param_48)
-    false, // 48: param_49
+    lyrics, // 0: lyrics
+    tags, // 1: tags
+    duration, // 2: max_duration_seconds
+    preset.temperature, // 3: temperature
+    preset.topk, // 4: topk
+    preset.cfgScale, // 5: cfg_scale
   ];
 
+  const sessionHash = makeSessionHash();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
@@ -273,14 +367,18 @@ export async function generateMusicWithAceStep(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  input.onStatus?.('Connecting to ACE-Step 1.5 on Hugging Face...');
+  input.onStatus?.('Connecting to HeartMuLa on Hugging Face...', null);
 
-  let callRes: Response;
+  let joinRes: Response;
   try {
-    callRes = await fetch(`${ACE_STEP_SPACE_HOST}/gradio_api/call/generation_wrapper`, {
+    joinRes = await fetch(`${HEARTMULA_SPACE_HOST}/gradio_api/queue/join`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ data: payloadArgs }),
+      body: JSON.stringify({
+        data: payloadArgs,
+        fn_index: HEARTMULA_FN_INDEX,
+        session_hash: sessionHash,
+      }),
       signal: input.signal,
     });
   } catch (err) {
@@ -290,18 +388,12 @@ export async function generateMusicWithAceStep(
     throw new Error(friendlyGradioError(err instanceof Error ? err.message : String(err)));
   }
 
-  if (!callRes.ok) {
-    const errText = await callRes.text().catch(() => '');
-    throw new Error(friendlyGradioError(errText || `HTTP ${callRes.status}`));
+  if (!joinRes.ok) {
+    const errText = await joinRes.text().catch(() => '');
+    throw new Error(friendlyGradioError(errText || `HTTP ${joinRes.status}`));
   }
 
-  const callJson = (await callRes.json().catch(() => null)) as { event_id?: string } | null;
-  const eventId = callJson?.event_id;
-  if (!eventId) {
-    throw new Error('Hugging Face Space did not return a job ID. Try again in a moment.');
-  }
-
-  input.onStatus?.('Queued on free Hugging Face GPU. Generating your track...');
+  input.onStatus?.('Waiting in free Hugging Face GPU queue...', 2);
 
   const streamHeaders: Record<string, string> = {};
   if (token) {
@@ -310,11 +402,14 @@ export async function generateMusicWithAceStep(
 
   let streamRes: Response;
   try {
-    streamRes = await fetch(`${ACE_STEP_SPACE_HOST}/gradio_api/call/generation_wrapper/${eventId}`, {
-      method: 'GET',
-      headers: streamHeaders,
-      signal: input.signal,
-    });
+    streamRes = await fetch(
+      `${HEARTMULA_SPACE_HOST}/gradio_api/queue/data?session_hash=${encodeURIComponent(sessionHash)}`,
+      {
+        method: 'GET',
+        headers: streamHeaders,
+        signal: input.signal,
+      }
+    );
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new Error('Generation cancelled.');
@@ -338,46 +433,54 @@ export async function generateMusicWithAceStep(
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
-      const blocks = buffer.split(/\r?\n\r?\n/);
-      buffer = blocks.pop() || '';
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
 
-      for (const block of blocks) {
-        let eventName = 'message';
-        const dataLines: string[] = [];
-        for (const line of block.split(/\r?\n/)) {
-          if (line.startsWith('event:')) {
-            eventName = line.slice(6).trim();
-          } else if (line.startsWith('data:')) {
-            dataLines.push(line.slice(5).trim());
-          }
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const rawJson = line.slice(5).trim();
+        if (!rawJson) continue;
+
+        let evt: GradioQueueEvent;
+        try {
+          evt = JSON.parse(rawJson) as GradioQueueEvent;
+        } catch {
+          continue;
         }
-        const dataStr = dataLines.join('\n');
 
-        if (eventName === 'heartbeat') {
-          input.onStatus?.('Still composing your song on Hugging Face GPU...');
-        } else if (eventName === 'generating') {
-          input.onStatus?.('Synthesizing vocals & instrumentation...');
-        } else if (eventName === 'error') {
-          let parsedErr = dataStr;
-          try {
-            const j = JSON.parse(dataStr);
-            if (typeof j === 'string') parsedErr = j;
-            else if (j && typeof j.message === 'string') parsedErr = j.message;
-          } catch {
-            // Keep raw string
+        if (evt.msg === 'estimation') {
+          const rank = Number(evt.rank ?? 0);
+          const qSize = Number(evt.queue_size ?? 1);
+          if (rank > 0) {
+            input.onStatus?.(`In GPU queue (position ${rank + 1} of ${qSize})...`, 3);
+          } else {
+            input.onStatus?.('Starting on free Hugging Face GPU...', 5);
           }
-          throw new Error(friendlyGradioError(parsedErr));
-        } else if (eventName === 'complete') {
-          try {
-            const parsed = JSON.parse(dataStr);
-            if (Array.isArray(parsed)) {
-              completeOutputs = parsed;
-            }
-          } catch {
-            throw new Error('Received an unreadable response from the Hugging Face Space.');
+        } else if (evt.msg === 'log' && evt.log) {
+          input.onStatus?.(evt.log, null);
+        } else if (evt.msg === 'progress' && Array.isArray(evt.progress_data) && evt.progress_data.length > 0) {
+          const p = evt.progress_data[0];
+          if (typeof p.index === 'number' && typeof p.length === 'number' && p.length > 0) {
+            const pct = Math.min(96, Math.max(5, Math.round((p.index / p.length) * 90) + 5));
+            const label =
+              p.length > 50
+                ? `Composing song & vocals (${p.index}/${p.length})...`
+                : `Decoding stereo audio (${p.index}/${p.length})...`;
+            input.onStatus?.(label, pct);
           }
+        } else if (evt.msg === 'process_completed') {
+          if (evt.success === false || evt.output?.error) {
+            const errMsg = evt.output?.error || evt.title || 'Hugging Face worker error';
+            throw new Error(friendlyGradioError(String(errMsg)));
+          }
+          if (Array.isArray(evt.output?.data)) {
+            completeOutputs = evt.output.data;
+          }
+          await reader.cancel().catch(() => undefined);
+          break;
         }
       }
+      if (completeOutputs) break;
     }
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
@@ -386,23 +489,16 @@ export async function generateMusicWithAceStep(
     throw err;
   }
 
-  if (!completeOutputs) {
+  if (!completeOutputs || completeOutputs.length === 0) {
     throw new Error('The Hugging Face Space disconnected before finishing. Please try again.');
   }
 
-  // Output[0] is Generated Music (Sample 1), Output[8] is All Generated Files array
-  let audioInfo = extractAudioUrlFromOutput(completeOutputs[0]);
-  if (!audioInfo && Array.isArray(completeOutputs[8]) && completeOutputs[8].length > 0) {
-    audioInfo = extractAudioUrlFromOutput(completeOutputs[8][0]);
-  }
+  const audioInfo = extractAudioUrlFromOutput(completeOutputs[0]);
   if (!audioInfo) {
-    const statusText = typeof completeOutputs[10] === 'string' ? completeOutputs[10] : '';
-    throw new Error(
-      friendlyGradioError(statusText || 'No audio file was returned by the Hugging Face Space.')
-    );
+    throw new Error('No audio file was returned by the Hugging Face Space. Please try again.');
   }
 
-  input.onStatus?.('Downloading generated MP3...');
+  input.onStatus?.('Downloading generated audio...', 96);
 
   const audioFetchHeaders: Record<string, string> = {};
   if (token) {
@@ -422,26 +518,20 @@ export async function generateMusicWithAceStep(
     throw new Error('Downloaded audio file was empty. Please try generating again.');
   }
 
-  const blob =
-    rawBlob.type && rawBlob.type.startsWith('audio/')
-      ? rawBlob
-      : new Blob([rawBlob], { type: audioInfo.mimeType });
-  const measuredDuration = await measureAudioBlobDuration(blob, duration);
-  const seedUsed =
-    typeof completeOutputs[11] === 'string' && completeOutputs[11].trim()
-      ? completeOutputs[11].trim().slice(0, 32)
-      : useRandomSeed
-        ? '-1'
-        : seedRaw.slice(0, 32);
-  const details =
-    typeof completeOutputs[9] === 'string' ? completeOutputs[9].trim() : '';
+  input.onStatus?.('Compressing to MP3 for fast playback & publishing...', 98);
+  const { blob: finalBlob, durationSeconds: measuredDuration } = await convertAudioBlobToMp3(
+    rawBlob,
+    duration
+  );
+  const isMp3 = finalBlob.type === 'audio/mpeg';
+  const baseName = audioInfo.fileName.replace(/\.[^.]+$/, '') || 'ai_song';
 
   return {
-    blob,
-    fileName: audioInfo.fileName.slice(0, 140),
-    mimeType: blob.type || audioInfo.mimeType,
+    blob: finalBlob,
+    fileName: `${baseName}.${isMp3 ? 'mp3' : 'wav'}`.slice(0, 140),
+    mimeType: isMp3 ? 'audio/mpeg' : audioInfo.mimeType,
     durationSeconds: measuredDuration,
-    seedUsed,
-    details,
+    seedUsed: '-1',
+    details: tags,
   };
 }

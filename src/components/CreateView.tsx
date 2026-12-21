@@ -20,13 +20,13 @@ import {
 } from 'lucide-react';
 import type { AiGeneratedSong, AudioTrack, UserProfile } from '../types/rds';
 import {
-  ACE_STEP_MODELS,
+  MUSIC_MODEL_PRESETS,
   STYLE_PRESETS,
   VOCAL_LANGUAGE_OPTIONS,
-  generateMusicWithAceStep,
+  generateMusicWithHeartMuLa,
   loadSavedHfToken,
   saveHfToken,
-  type AceStepModelId,
+  type MusicModelId,
 } from '../lib/hfMusicGen';
 import { resolveAiSongAudioBlob } from '../services/rdsService';
 
@@ -109,7 +109,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [lyrics, setLyrics] = useState('');
   const [vocalLanguage, setVocalLanguage] = useState('sv');
   const [instrumental, setInstrumental] = useState(false);
-  const [modelId, setModelId] = useState<AceStepModelId>('acestep-v15-xl-turbo');
+  const [modelId, setModelId] = useState<MusicModelId>('heartmula-standard');
   const [durationSeconds, setDurationSeconds] = useState(90);
   const [bpm, setBpm] = useState<number>(0);
   const [seed, setSeed] = useState('');
@@ -119,6 +119,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
   // Generation status
   const [generating, setGenerating] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [progressPct, setProgressPct] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -187,11 +188,12 @@ export const CreateView: React.FC<CreateViewProps> = ({
     setErrorMessage(null);
     setGenerating(true);
     setStatusMessage('Starting generation...');
+    setProgressPct(null);
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
-      const result = await generateMusicWithAceStep({
+      const result = await generateMusicWithHeartMuLa({
         prompt: prompt.trim(),
         lyrics: lyrics.trim(),
         vocalLanguage,
@@ -202,10 +204,14 @@ export const CreateView: React.FC<CreateViewProps> = ({
         instrumental,
         hfToken,
         signal: controller.signal,
-        onStatus: (msg) => setStatusMessage(msg),
+        onStatus: (msg, pct) => {
+          setStatusMessage(msg);
+          if (pct !== undefined) setProgressPct(pct);
+        },
       });
 
       setStatusMessage('Saving song to your account...');
+      setProgressPct(99);
       const finalTitle =
         title.trim() ||
         (lyrics.trim().split('\n').find((line) => line.trim() && !line.trim().startsWith('[')) || '')
@@ -228,12 +234,14 @@ export const CreateView: React.FC<CreateViewProps> = ({
       });
 
       setStatusMessage(null);
+      setProgressPct(null);
       onNotify(`Generated "${saved.title}"! Press KEEP within 24 hours to save it permanently.`);
       void handleTogglePlay(saved);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Generation failed. Please try again.';
       setErrorMessage(msg);
       setStatusMessage(null);
+      setProgressPct(null);
     } finally {
       setGenerating(false);
       abortRef.current = null;
@@ -398,7 +406,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
             <span>Create AI Music</span>
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Powered by the free public ACE-Step 1.5 Hugging Face Space with Swedish &amp; 50+ languages.
+            Powered by the free public HeartMuLa Hugging Face Space (supports Swedish &amp; multilingual lyrics).
             Press <span className="text-emerald-300 font-semibold">KEEP</span> on tracks you want to save—others delete after 24 hours.
           </p>
         </div>
@@ -411,7 +419,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
           <div className="flex items-center justify-between">
             <h2 className="font-display text-base font-bold text-white">Song Studio</h2>
             <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              ACE-Step 1.5
+              HeartMuLa
             </span>
           </div>
 
@@ -564,13 +572,13 @@ export const CreateView: React.FC<CreateViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Model</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Style Mode</label>
                 <select
                   value={modelId}
-                  onChange={(e) => setModelId(e.target.value as AceStepModelId)}
+                  onChange={(e) => setModelId(e.target.value as MusicModelId)}
                   className="w-full rounded-lg border border-emerald-500/25 bg-[#050A08] px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-400"
                 >
-                  {ACE_STEP_MODELS.map((m) => (
+                  {MUSIC_MODEL_PRESETS.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.label} — {m.hint}
                     </option>
@@ -652,9 +660,26 @@ export const CreateView: React.FC<CreateViewProps> = ({
             )}
 
             {statusMessage && (
-              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200 flex items-center gap-2">
-                <Loader2 className="w-4 h-4 animate-spin shrink-0 text-emerald-300" />
-                <span>{statusMessage}</span>
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0 text-emerald-300" />
+                    <span className="truncate">{statusMessage}</span>
+                  </div>
+                  {typeof progressPct === 'number' && (
+                    <span className="font-mono text-[11px] text-emerald-300 shrink-0">
+                      {progressPct}%
+                    </span>
+                  )}
+                </div>
+                {typeof progressPct === 'number' && (
+                  <div className="h-1.5 w-full rounded-full bg-[#050A08] overflow-hidden">
+                    <div
+                      className="h-full rds-emerald-material transition-all duration-300"
+                      style={{ width: `${Math.max(2, Math.min(100, progressPct))}%` }}
+                    />
+                  </div>
+                )}
               </div>
             )}
 
