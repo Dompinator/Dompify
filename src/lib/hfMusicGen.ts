@@ -1,10 +1,134 @@
 import * as lamejs from '@breezystack/lamejs';
 
-export const HEARTMULA_SPACE_HOST = 'https://mrfakename-heartmula.hf.space';
-const HEARTMULA_FN_INDEX = 1; // /generate_music (verified live: 6 params, 0 hidden states)
+const ACESTEP_XL_SPACE_HOST = 'https://blursed-ace-step-1-5-xl-enhanced.hf.space';
+const ACESTEP_XL_FN_INDEX = 79; // /generation_wrapper (55 inputs, states at 40,50,51,52,53)
+
+const DIFFRHYTHM2_SPACE_HOST = 'https://aslp-lab-diffrhythm2.hf.space';
+const DIFFRHYTHM2_FN_INDEX = 2; // /infer_music (10 inputs, state at 1)
+
+const YUE2_SPACE_HOST = 'https://mrfakename-yue2-3b.hf.space';
+const YUE2_FN_INDEX = 1; // /generate_song (5 inputs, 0 states)
+
+const HEARTMULA_SPACE_HOST = 'https://mrfakename-heartmula.hf.space';
+const HEARTMULA_FN_INDEX = 1; // /generate_music (6 inputs, 0 states)
+
 const HF_TOKEN_STORAGE_KEY = 'dompify_hf_token_v1';
 
-export type MusicModelId = 'heartmula-standard' | 'heartmula-expressive' | 'heartmula-focused';
+export type MusicEngineId =
+  | 'acestep-xl-sft'
+  | 'acestep-xl-turbo'
+  | 'diffrhythm2'
+  | 'yue2-3b'
+  | 'heartmula';
+
+export type MusicQualityMode = 'balanced' | 'expressive' | 'focused';
+
+export interface MusicEngineOption {
+  id: MusicEngineId;
+  name: string;
+  shortLabel: string;
+  badge: string;
+  description: string;
+  spaceName: string;
+  supportsDuration: boolean;
+  supportsBpm: boolean;
+  supportsSeed: boolean;
+  supportsLanguageSelect: boolean;
+  needsHfTokenHint?: boolean;
+  bestForSwedish: boolean;
+  defaultDuration: number;
+  maxDuration: number;
+  minDuration: number;
+}
+
+export const MUSIC_ENGINES: MusicEngineOption[] = [
+  {
+    id: 'acestep-xl-sft',
+    name: 'ACE-Step 1.5 XL · Studio Merge',
+    shortLabel: 'ACE-Step 1.5 XL',
+    badge: 'Best Overall + Swedish',
+    description:
+      'SFT+Turbo XL merge with the 4B planner LM. Sharpest vocals & production across 51 languages including Swedish.',
+    spaceName: 'Blursed/ACE-Step-1.5-XL-ENHANCED',
+    supportsDuration: true,
+    supportsBpm: true,
+    supportsSeed: true,
+    supportsLanguageSelect: true,
+    bestForSwedish: true,
+    defaultDuration: 120,
+    minDuration: 30,
+    maxDuration: 240,
+  },
+  {
+    id: 'acestep-xl-turbo',
+    name: 'ACE-Step 1.5 XL · Turbo Fast',
+    shortLabel: 'ACE-Step XL Turbo',
+    badge: 'Fast + Swedish',
+    description:
+      '8-step XL Turbo with the 4B planner LM. Quick turnaround and full 51-language support including Swedish.',
+    spaceName: 'Blursed/ACE-Step-1.5-XL-ENHANCED',
+    supportsDuration: true,
+    supportsBpm: true,
+    supportsSeed: true,
+    supportsLanguageSelect: true,
+    bestForSwedish: true,
+    defaultDuration: 120,
+    minDuration: 30,
+    maxDuration: 240,
+  },
+  {
+    id: 'diffrhythm2',
+    name: 'DiffRhythm 2 · 48 kHz',
+    shortLabel: 'DiffRhythm 2',
+    badge: 'Fast · Full 2m MP3',
+    description:
+      'Generates a clean 48 kHz stereo song (~2 min) in ~35–50s with native MP3 output. Best for English & Chinese lyrics.',
+    spaceName: 'ASLP-lab/DiffRhythm2',
+    supportsDuration: false,
+    supportsBpm: false,
+    supportsSeed: true,
+    supportsLanguageSelect: false,
+    bestForSwedish: false,
+    defaultDuration: 120,
+    minDuration: 60,
+    maxDuration: 180,
+  },
+  {
+    id: 'yue2-3b',
+    name: 'YuE2 Studio · 48 kHz ABC',
+    shortLabel: 'YuE2 Studio',
+    badge: 'Best English (HF Token)',
+    description:
+      'Plans chords & melody in symbolic ABC before rendering 48 kHz stereo MP3. Best for English—usually needs a free HF token or PRO.',
+    spaceName: 'mrfakename/yue2-3b',
+    supportsDuration: false,
+    supportsBpm: false,
+    supportsSeed: true,
+    supportsLanguageSelect: false,
+    needsHfTokenHint: true,
+    bestForSwedish: false,
+    defaultDuration: 120,
+    minDuration: 60,
+    maxDuration: 240,
+  },
+  {
+    id: 'heartmula',
+    name: 'HeartMuLa 3B · Fallback',
+    shortLabel: 'HeartMuLa 3B',
+    badge: 'Swedish Fallback',
+    description:
+      'Lighter multilingual backup model (now encoded at 192 kbps MP3). Good fallback when ZeroGPU queues are busy.',
+    spaceName: 'mrfakename/HeartMuLa',
+    supportsDuration: true,
+    supportsBpm: true,
+    supportsSeed: false,
+    supportsLanguageSelect: true,
+    bestForSwedish: true,
+    defaultDuration: 90,
+    minDuration: 30,
+    maxDuration: 180,
+  },
+];
 
 export interface VocalLanguageOption {
   code: string;
@@ -31,72 +155,52 @@ export const VOCAL_LANGUAGE_OPTIONS: VocalLanguageOption[] = [
   { code: 'zh', label: 'Chinese', tagHint: 'chinese' },
 ];
 
-export const MUSIC_MODEL_PRESETS: {
-  id: MusicModelId;
+export const QUALITY_MODE_PRESETS: {
+  id: MusicQualityMode;
   label: string;
   hint: string;
-  temperature: number;
-  topk: number;
-  cfgScale: number;
 }[] = [
-  {
-    id: 'heartmula-standard',
-    label: 'HeartMuLa Balanced',
-    hint: 'Best all-rounder',
-    temperature: 1.0,
-    topk: 50,
-    cfgScale: 1.5,
-  },
-  {
-    id: 'heartmula-expressive',
-    label: 'HeartMuLa Expressive',
-    hint: 'More creative & dynamic',
-    temperature: 1.15,
-    topk: 65,
-    cfgScale: 1.3,
-  },
-  {
-    id: 'heartmula-focused',
-    label: 'HeartMuLa Focused',
-    hint: 'Tighter lyrics adherence',
-    temperature: 0.85,
-    topk: 40,
-    cfgScale: 1.9,
-  },
+  { id: 'balanced', label: 'Balanced', hint: 'Best all-rounder' },
+  { id: 'expressive', label: 'Expressive', hint: 'More dynamic & creative' },
+  { id: 'focused', label: 'Focused', hint: 'Tightest lyrics & mix' },
 ];
 
 export const STYLE_PRESETS: { label: string; prompt: string; bpm: number }[] = [
   {
     label: 'Swedish Pop',
-    prompt: 'pop,synth,upbeat,catchy,warm bass,drums,clear vocals',
+    prompt: 'modern swedish pop, glossy synth, punchy drums, warm sub bass, studio mix, clear lead vocals',
     bpm: 118,
   },
   {
     label: 'Indie Rock',
-    prompt: 'indie rock,electric guitar,drums,bass,emotional,nostalgic',
+    prompt: 'indie rock, shimmering electric guitar, live drums, warm bass, emotional vocals, wide stereo mix',
     bpm: 126,
   },
   {
     label: 'Electronic',
-    prompt: 'electronic,dance,synth,energetic,driving beat,uplifting',
+    prompt: 'electronic dance pop, lush analog synth, crisp hi-hats, driving sidechain bass, euphoric chorus',
     bpm: 128,
   },
   {
     label: 'Acoustic Ballad',
-    prompt: 'acoustic,guitar,piano,soft,emotional,ballad,warm vocals',
+    prompt: 'acoustic ballad, warm fingerstyle guitar, soft grand piano, intimate close vocals, subtle strings',
     bpm: 82,
   },
   {
     label: 'Hip-Hop / Rap',
-    prompt: 'hip-hop,rap,808 bass,trap drums,atmospheric keys,rhythmic',
+    prompt: 'melodic hip-hop, tight 808 bass, crisp trap drums, moody keys, upfront studio vocal mix',
     bpm: 94,
   },
   {
     label: 'Hardstyle',
-    prompt: 'hardstyle,electronic,energetic,distorted kick,anthemic synth,euphoric',
+    prompt: 'euphoric hardstyle, distorted punchy kick, anthemic supersaw lead synth, energetic drops, clean master',
     bpm: 150,
   },
 ];
+
+export function getEngineOption(id: MusicEngineId): MusicEngineOption {
+  return MUSIC_ENGINES.find((e) => e.id === id) || MUSIC_ENGINES[0];
+}
 
 export function loadSavedHfToken(): string {
   try {
@@ -120,10 +224,11 @@ export function saveHfToken(token: string): void {
 }
 
 export interface GenerateAiMusicInput {
+  engineId: MusicEngineId;
+  qualityMode: MusicQualityMode;
   prompt: string;
   lyrics: string;
   vocalLanguage: string;
-  modelId: MusicModelId;
   durationSeconds: number;
   bpm: number;
   seed?: string;
@@ -139,6 +244,7 @@ export interface GeneratedAiMusicResult {
   mimeType: string;
   durationSeconds: number;
   seedUsed: string;
+  modelId: MusicEngineId;
   details: string;
 }
 
@@ -184,9 +290,39 @@ function floatToInt16Pcm(input: Float32Array): Int16Array {
   return out;
 }
 
+async function probeAudioDurationSeconds(blob: Blob, fallbackSeconds: number): Promise<number> {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return fallbackSeconds;
+  const objUrl = URL.createObjectURL(blob);
+  try {
+    return await new Promise<number>((resolve) => {
+      const audio = new Audio();
+      const timeout = window.setTimeout(() => {
+        audio.src = '';
+        resolve(fallbackSeconds);
+      }, 6000);
+      audio.preload = 'metadata';
+      audio.onloadedmetadata = () => {
+        window.clearTimeout(timeout);
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : fallbackSeconds;
+        audio.src = '';
+        resolve(Math.round(dur * 10) / 10);
+      };
+      audio.onerror = () => {
+        window.clearTimeout(timeout);
+        audio.src = '';
+        resolve(fallbackSeconds);
+      };
+      audio.src = objUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(objUrl);
+  }
+}
+
 async function convertAudioBlobToMp3(
   rawBlob: Blob,
-  fallbackDuration: number
+  fallbackDuration: number,
+  kbps = 192
 ): Promise<{ blob: Blob; durationSeconds: number }> {
   const AudioCtx =
     window.AudioContext ||
@@ -213,7 +349,7 @@ async function convertAudioBlobToMp3(
       flush: () => Int8Array;
     };
 
-    const encoder = new Mp3EncoderCtor(channels, sampleRate, 128);
+    const encoder = new Mp3EncoderCtor(channels, sampleRate, kbps);
     const blockSize = 1152;
     const chunks: BlobPart[] = [];
 
@@ -225,7 +361,6 @@ async function convertAudioBlobToMp3(
       if (encoded.length > 0) {
         chunks.push(new Uint8Array(encoded));
       }
-      // Yield occasionally so the UI stays responsive during long tracks
       if ((i / blockSize) % 250 === 0) {
         await new Promise((r) => setTimeout(r, 0));
       }
@@ -256,26 +391,32 @@ async function convertAudioBlobToMp3(
   }
 }
 
-function extractAudioUrlFromOutput(item: unknown): { url: string; fileName: string; mimeType: string } | null {
+function extractAudioUrlFromOutput(
+  item: unknown,
+  spaceHost: string
+): { url: string; fileName: string; mimeType: string } | null {
   if (!item || typeof item !== 'object') return null;
   const fileObj = item as GradioFileLike;
   let url = typeof fileObj.url === 'string' ? fileObj.url.trim() : '';
   if (!url && typeof fileObj.path === 'string' && fileObj.path.trim()) {
-    url = `${HEARTMULA_SPACE_HOST}/gradio_api/file=${encodeURIComponent(fileObj.path.trim())}`;
+    url = `${spaceHost}/gradio_api/file=${encodeURIComponent(fileObj.path.trim())}`;
   }
   if (!url) return null;
   if (url.startsWith('/')) {
-    url = `${HEARTMULA_SPACE_HOST}${url}`;
+    url = `${spaceHost}${url}`;
   }
-  const rawName = (fileObj.orig_name || fileObj.path || 'ai_song.wav').split('/').pop() || 'ai_song.wav';
+  const rawName = (fileObj.orig_name || fileObj.path || 'ai_song.mp3').split('/').pop() || 'ai_song.mp3';
+  const lowerName = rawName.toLowerCase();
   const mimeType =
     fileObj.mime_type && fileObj.mime_type.startsWith('audio/')
       ? fileObj.mime_type
-      : rawName.toLowerCase().endsWith('.mp3')
+      : lowerName.endsWith('.mp3')
         ? 'audio/mpeg'
-        : rawName.toLowerCase().endsWith('.flac')
+        : lowerName.endsWith('.flac')
           ? 'audio/flac'
-          : 'audio/wav';
+          : lowerName.endsWith('.ogg')
+            ? 'audio/ogg'
+            : 'audio/wav';
   return {
     url,
     fileName: rawName,
@@ -283,30 +424,31 @@ function extractAudioUrlFromOutput(item: unknown): { url: string; fileName: stri
   };
 }
 
-function friendlyGradioError(raw: string): string {
+function friendlyGradioError(raw: string, engineLabel: string): string {
   const msg = (raw || '').trim();
   const lower = msg.toLowerCase();
   if (!msg || lower === 'null' || lower === 'undefined') {
-    return 'The free Hugging Face GPU rejected the request right now. Wait a few seconds and try again.';
+    return `${engineLabel} rejected the request right now. Wait a few seconds and try again, or switch engines.`;
+  }
+  if (lower.includes('illegal duration') || (lower.includes('maximum allowed') && lower.includes('gpu'))) {
+    return `${engineLabel} requires more ZeroGPU time than anonymous guests allow. Add a free Hugging Face token (or PRO) under Advanced Options, or switch to ACE-Step 1.5 XL / DiffRhythm 2.`;
   }
   if (lower.includes('zerogpu') || lower.includes('quota') || lower.includes('exceeded')) {
-    return msg.includes('ZeroGPU')
-      ? msg
-      : 'The free Hugging Face Space daily GPU limit was reached. Wait a bit or add a free Hugging Face token under Advanced Options.';
+    return `Free Hugging Face ZeroGPU limit reached for ${engineLabel}. Add a free HF token under Advanced Options for more quota, or try again later.`;
   }
   if (lower.includes('queue') && lower.includes('full')) {
-    return 'The free Hugging Face Space queue is full right now. Please try again in a minute.';
+    return `${engineLabel} queue is full right now. Try again in a minute or switch to another engine.`;
   }
   if (lower.includes('429') || lower.includes('rate limit')) {
-    return 'Too many requests to the free Hugging Face Space. Please wait a minute and try again.';
+    return `Too many requests to ${engineLabel}. Please wait a minute and try again.`;
   }
   if (lower.includes('failed to fetch') || lower.includes('networkerror')) {
-    return 'Could not reach the Hugging Face Space right now. It may be restarting—try again in a moment.';
+    return `Could not reach ${engineLabel} on Hugging Face right now. It may be restarting—try again or switch engines.`;
   }
   if (lower.includes('401') || (lower.includes('invalid') && lower.includes('token'))) {
     return 'Your Hugging Face token was rejected. Clear it or enter a valid token under Advanced Options.';
   }
-  return msg.slice(0, 280);
+  return msg.slice(0, 320);
 }
 
 function buildTagsString(
@@ -332,94 +474,100 @@ function buildTagsString(
   if (bpm > 0 && !parts.some((p) => p.toLowerCase().includes('bpm'))) {
     parts.push(`${Math.round(bpm)} bpm`);
   }
-  return parts.join(',').slice(0, 500) || 'pop';
+  return parts.join(', ').slice(0, 600) || 'pop';
 }
 
-export async function generateMusicWithHeartMuLa(
-  input: GenerateAiMusicInput
-): Promise<GeneratedAiMusicResult> {
-  const rawPrompt = input.prompt.trim();
-  if (!rawPrompt) {
-    throw new Error('Please describe the style or genre of your song.');
+function formatDiffRhythm2Lyrics(rawLyrics: string, instrumental: boolean): string {
+  if (instrumental) return '[start]\n[intro]\n[instrumental]\n[outro]\n[stop]';
+  let text = rawLyrics.trim();
+  if (!text) return '[start]\n[intro]\n[instrumental]\n[outro]\n[stop]';
+  if (!text.toLowerCase().includes('[start]')) {
+    text = `[start]\n${text}`;
   }
+  if (!text.toLowerCase().includes('[stop]')) {
+    text = `${text}\n[stop]`;
+  }
+  return text;
+}
 
-  const lyrics = input.instrumental ? '[Instrumental]' : input.lyrics.trim();
-  const duration = Math.max(15, Math.min(180, Math.round(input.durationSeconds || 90)));
-  const tags = buildTagsString(rawPrompt, input.vocalLanguage, input.bpm, Boolean(input.instrumental));
-  const preset =
-    MUSIC_MODEL_PRESETS.find((m) => m.id === input.modelId) || MUSIC_MODEL_PRESETS[0];
+function parseSeedNumber(seedInput?: string): { hasExplicit: boolean; num: number; text: string } {
+  const clean = (seedInput || '').trim();
+  if (!clean || clean === '-1') {
+    return { hasExplicit: false, num: -1, text: '-1' };
+  }
+  const parsed = Number.parseInt(clean, 10);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return { hasExplicit: false, num: -1, text: '-1' };
+  }
+  return { hasExplicit: true, num: parsed, text: String(parsed) };
+}
 
-  const payloadArgs: unknown[] = [
-    lyrics, // 0: lyrics
-    tags, // 1: tags
-    duration, // 2: max_duration_seconds
-    preset.temperature, // 3: temperature
-    preset.topk, // 4: topk
-    preset.cfgScale, // 5: cfg_scale
-  ];
-
+async function runGradioQueue(params: {
+  spaceHost: string;
+  fnIndex: number;
+  data: unknown[];
+  engineLabel: string;
+  hfToken?: string;
+  signal?: AbortSignal;
+  onStatus?: (message: string, progressPct?: number | null) => void;
+}): Promise<unknown[]> {
+  const { spaceHost, fnIndex, data, engineLabel, hfToken, signal, onStatus } = params;
   const sessionHash = makeSessionHash();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  const token = (input.hfToken || '').trim();
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const token = (hfToken || '').trim();
+  if (token) headers.Authorization = `Bearer ${token}`;
 
-  input.onStatus?.('Connecting to HeartMuLa on Hugging Face...', null);
+  onStatus?.(`Connecting to ${engineLabel}...`, null);
 
   let joinRes: Response;
   try {
-    joinRes = await fetch(`${HEARTMULA_SPACE_HOST}/gradio_api/queue/join`, {
+    joinRes = await fetch(`${spaceHost}/gradio_api/queue/join`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
-        data: payloadArgs,
-        fn_index: HEARTMULA_FN_INDEX,
+        data,
+        fn_index: fnIndex,
         session_hash: sessionHash,
       }),
-      signal: input.signal,
+      signal,
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new Error('Generation cancelled.');
     }
-    throw new Error(friendlyGradioError(err instanceof Error ? err.message : String(err)));
+    throw new Error(friendlyGradioError(err instanceof Error ? err.message : String(err), engineLabel));
   }
 
   if (!joinRes.ok) {
     const errText = await joinRes.text().catch(() => '');
-    throw new Error(friendlyGradioError(errText || `HTTP ${joinRes.status}`));
+    throw new Error(friendlyGradioError(errText || `HTTP ${joinRes.status}`, engineLabel));
   }
 
-  input.onStatus?.('Waiting in free Hugging Face GPU queue...', 2);
+  onStatus?.(`Waiting in free Hugging Face GPU queue (${engineLabel})...`, 3);
 
   const streamHeaders: Record<string, string> = {};
-  if (token) {
-    streamHeaders.Authorization = `Bearer ${token}`;
-  }
+  if (token) streamHeaders.Authorization = `Bearer ${token}`;
 
   let streamRes: Response;
   try {
     streamRes = await fetch(
-      `${HEARTMULA_SPACE_HOST}/gradio_api/queue/data?session_hash=${encodeURIComponent(sessionHash)}`,
+      `${spaceHost}/gradio_api/queue/data?session_hash=${encodeURIComponent(sessionHash)}`,
       {
         method: 'GET',
         headers: streamHeaders,
-        signal: input.signal,
+        signal,
       }
     );
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw new Error('Generation cancelled.');
     }
-    throw new Error(friendlyGradioError(err instanceof Error ? err.message : String(err)));
+    throw new Error(friendlyGradioError(err instanceof Error ? err.message : String(err), engineLabel));
   }
 
   if (!streamRes.ok || !streamRes.body) {
     const errText = await streamRes.text().catch(() => '');
-    throw new Error(friendlyGradioError(errText || `HTTP ${streamRes.status}`));
+    throw new Error(friendlyGradioError(errText || `HTTP ${streamRes.status}`, engineLabel));
   }
 
   const reader = streamRes.body.getReader();
@@ -452,26 +600,28 @@ export async function generateMusicWithHeartMuLa(
           const rank = Number(evt.rank ?? 0);
           const qSize = Number(evt.queue_size ?? 1);
           if (rank > 0) {
-            input.onStatus?.(`In GPU queue (position ${rank + 1} of ${qSize})...`, 3);
+            onStatus?.(`In GPU queue (position ${rank + 1} of ${qSize})...`, 4);
           } else {
-            input.onStatus?.('Starting on free Hugging Face GPU...', 5);
+            onStatus?.(`Starting ${engineLabel} on Hugging Face GPU...`, 6);
           }
         } else if (evt.msg === 'log' && evt.log) {
-          input.onStatus?.(evt.log, null);
+          onStatus?.(evt.log, null);
         } else if (evt.msg === 'progress' && Array.isArray(evt.progress_data) && evt.progress_data.length > 0) {
           const p = evt.progress_data[0];
           if (typeof p.index === 'number' && typeof p.length === 'number' && p.length > 0) {
-            const pct = Math.min(96, Math.max(5, Math.round((p.index / p.length) * 90) + 5));
-            const label =
-              p.length > 50
+            const pct = Math.min(95, Math.max(6, Math.round((p.index / p.length) * 88) + 6));
+            const desc = (p.desc || '').trim();
+            const label = desc
+              ? `${desc} (${p.index}/${p.length})...`
+              : p.length > 50
                 ? `Composing song & vocals (${p.index}/${p.length})...`
-                : `Decoding stereo audio (${p.index}/${p.length})...`;
-            input.onStatus?.(label, pct);
+                : `Rendering stereo audio (${p.index}/${p.length})...`;
+            onStatus?.(label, pct);
           }
         } else if (evt.msg === 'process_completed') {
           if (evt.success === false || evt.output?.error) {
             const errMsg = evt.output?.error || evt.title || 'Hugging Face worker error';
-            throw new Error(friendlyGradioError(String(errMsg)));
+            throw new Error(friendlyGradioError(String(errMsg), engineLabel));
           }
           if (Array.isArray(evt.output?.data)) {
             completeOutputs = evt.output.data;
@@ -490,24 +640,48 @@ export async function generateMusicWithHeartMuLa(
   }
 
   if (!completeOutputs || completeOutputs.length === 0) {
-    throw new Error('The Hugging Face Space disconnected before finishing. Please try again.');
+    throw new Error(`${engineLabel} disconnected before finishing. Please try again.`);
   }
+  return completeOutputs;
+}
 
-  const audioInfo = extractAudioUrlFromOutput(completeOutputs[0]);
+async function downloadAndFinalizeAudio(params: {
+  audioItem: unknown;
+  spaceHost: string;
+  fallbackDuration: number;
+  engineId: MusicEngineId;
+  seedUsed: string;
+  details: string;
+  hfToken?: string;
+  signal?: AbortSignal;
+  onStatus?: (message: string, progressPct?: number | null) => void;
+}): Promise<GeneratedAiMusicResult> {
+  const {
+    audioItem,
+    spaceHost,
+    fallbackDuration,
+    engineId,
+    seedUsed,
+    details,
+    hfToken,
+    signal,
+    onStatus,
+  } = params;
+
+  const audioInfo = extractAudioUrlFromOutput(audioItem, spaceHost);
   if (!audioInfo) {
     throw new Error('No audio file was returned by the Hugging Face Space. Please try again.');
   }
 
-  input.onStatus?.('Downloading generated audio...', 96);
+  onStatus?.('Downloading generated audio...', 96);
 
   const audioFetchHeaders: Record<string, string> = {};
-  if (token) {
-    audioFetchHeaders.Authorization = `Bearer ${token}`;
-  }
+  const token = (hfToken || '').trim();
+  if (token) audioFetchHeaders.Authorization = `Bearer ${token}`;
 
   const audioRes = await fetch(audioInfo.url, {
     headers: audioFetchHeaders,
-    signal: input.signal,
+    signal,
   });
   if (!audioRes.ok) {
     throw new Error(`Generated track could not be downloaded (HTTP ${audioRes.status}).`);
@@ -518,20 +692,318 @@ export async function generateMusicWithHeartMuLa(
     throw new Error('Downloaded audio file was empty. Please try generating again.');
   }
 
-  input.onStatus?.('Compressing to MP3 for fast playback & publishing...', 98);
+  const lowerName = audioInfo.fileName.toLowerCase();
+  const isNativeMp3 =
+    audioInfo.mimeType === 'audio/mpeg' ||
+    rawBlob.type === 'audio/mpeg' ||
+    lowerName.endsWith('.mp3');
+
+  // Keep native MP3 untouched so we never degrade studio audio with lossy re-encoding.
+  if (isNativeMp3) {
+    onStatus?.('Preparing MP3 for playback & storage...', 98);
+    const measuredDuration = await probeAudioDurationSeconds(rawBlob, fallbackDuration);
+    const baseName = audioInfo.fileName.replace(/\.[^.]+$/, '') || 'ai_song';
+    return {
+      blob: rawBlob.type === 'audio/mpeg' ? rawBlob : new Blob([rawBlob], { type: 'audio/mpeg' }),
+      fileName: `${baseName}.mp3`.slice(0, 140),
+      mimeType: 'audio/mpeg',
+      durationSeconds: measuredDuration,
+      seedUsed,
+      modelId: engineId,
+      details,
+    };
+  }
+
+  // Otherwise encode WAV/FLAC to crisp 192 kbps MP3 (up from 128 kbps).
+  onStatus?.('Encoding high-quality 192 kbps MP3...', 98);
   const { blob: finalBlob, durationSeconds: measuredDuration } = await convertAudioBlobToMp3(
     rawBlob,
-    duration
+    fallbackDuration,
+    192
   );
   const isMp3 = finalBlob.type === 'audio/mpeg';
   const baseName = audioInfo.fileName.replace(/\.[^.]+$/, '') || 'ai_song';
-
   return {
     blob: finalBlob,
     fileName: `${baseName}.${isMp3 ? 'mp3' : 'wav'}`.slice(0, 140),
     mimeType: isMp3 ? 'audio/mpeg' : audioInfo.mimeType,
     durationSeconds: measuredDuration,
+    seedUsed,
+    modelId: engineId,
+    details,
+  };
+}
+
+function buildAceStepXlArgs(input: GenerateAiMusicInput, isSftMerge: boolean): { args: unknown[]; duration: number; seedUsed: string; promptUsed: string } {
+  const duration = Math.max(30, Math.min(240, Math.round(input.durationSeconds || 120)));
+  const seedInfo = parseSeedNumber(input.seed);
+  const promptUsed = buildTagsString(input.prompt, input.vocalLanguage, input.bpm, Boolean(input.instrumental));
+  const lyrics = input.instrumental ? '[Instrumental]' : input.lyrics.trim();
+  const vocalLang = input.instrumental ? 'unknown' : input.vocalLanguage || 'sv';
+
+  // Tuned per official ACE-Step 1.5 XL / SFT+Turbo merge recommendations
+  let steps = isSftMerge ? 28 : 8;
+  let cfgScale = isSftMerge ? 5.0 : 1.0;
+  let lmTemp = 0.85;
+  let lmCfg = 2.0;
+  let sampler = 'ode';
+
+  if (input.qualityMode === 'expressive') {
+    steps = isSftMerge ? 32 : 8;
+    cfgScale = isSftMerge ? 4.0 : 1.0;
+    lmTemp = 1.0;
+    lmCfg = 1.8;
+  } else if (input.qualityMode === 'focused') {
+    steps = isSftMerge ? 32 : 8;
+    cfgScale = isSftMerge ? 5.5 : 1.0;
+    lmTemp = 0.72;
+    lmCfg = 2.3;
+    sampler = isSftMerge ? 'heun' : 'ode';
+  }
+
+  // Exact 55-input array matching Blursed/ACE-Step-1.5-XL-ENHANCED fn_index=79
+  // State indices: 40, 50, 51, 52, 53 (must be null)
+  const args: unknown[] = [
+    isSftMerge ? 'acestep-v15-xl-merge-sft' : 'acestep-v15-xl-turbo', // 0: models
+    'custom', // 1: mode radio
+    null, // 2: Song Description
+    vocalLang, // 3: Vocal Language (optional)
+    promptUsed, // 4: Prompt
+    lyrics, // 5: Lyrics
+    input.bpm > 0 ? Math.round(input.bpm) : 0, // 6: BPM
+    '', // 7: Key Signature
+    '', // 8: Time Signature
+    vocalLang, // 9: Vocal Language
+    steps, // 10: DiT Inference Steps
+    cfgScale, // 11: CFG (Guidance Scale)
+    !seedInfo.hasExplicit, // 12: Random Seed
+    seedInfo.text, // 13: Seed
+    null, // 14: Reference Audio
+    duration, // 15: Audio Duration (seconds)
+    1, // 16: batch size (1 sample for faster generation & quota friendliness)
+    null, // 17: Source Audio
+    null, // 18: Audio Codes
+    0.0, // 19: Start (seconds)
+    -1, // 20: End (seconds)
+    'Fill the audio semantic mask based on the given conditions:', // 21: instruction
+    1.0, // 22: repainting / strength
+    'text2music', // 23: task type
+    false, // 24
+    0.0, // 25
+    1.0, // 26
+    3.0, // 27: Shift
+    sampler, // 28: Sampler / Scheduler
+    '', // 29: Custom Timesteps
+    'mp3', // 30: Audio Format (native MP3)
+    lmTemp, // 31: LM Temperature
+    true, // 32: Thinking (uses 4B LM planner)
+    lmCfg, // 33: LM CFG Scale
+    0, // 34: LM Top-K
+    0.9, // 35: LM Top-P
+    'NO USER INPUT', // 36: LM Negative Prompt
+    true, // 37
+    true, // 38
+    true, // 39
+    null, // 40: state
+    false, // 41
+    true, // 42
+    false, // 43: Get Scores
+    false, // 44: Get LRC
+    0.5, // 45
+    8, // 46
+    null, // 47
+    [], // 48
+    false, // 49
+    null, // 50: state
+    null, // 51: state
+    null, // 52: state
+    null, // 53: state
+    isSftMerge, // 54: Use Adaptive Projected Guidance (ADG)
+  ];
+
+  return { args, duration, seedUsed: seedInfo.text, promptUsed };
+}
+
+export async function generateMusicWithAi(
+  input: GenerateAiMusicInput
+): Promise<GeneratedAiMusicResult> {
+  const rawPrompt = input.prompt.trim();
+  if (!rawPrompt) {
+    throw new Error('Please describe the style or genre of your song.');
+  }
+
+  const engine = getEngineOption(input.engineId);
+
+  if (engine.id === 'acestep-xl-sft' || engine.id === 'acestep-xl-turbo') {
+    const isSftMerge = engine.id === 'acestep-xl-sft';
+    const { args, duration, seedUsed, promptUsed } = buildAceStepXlArgs(input, isSftMerge);
+    const outputs = await runGradioQueue({
+      spaceHost: ACESTEP_XL_SPACE_HOST,
+      fnIndex: ACESTEP_XL_FN_INDEX,
+      data: args,
+      engineLabel: engine.shortLabel,
+      hfToken: input.hfToken,
+      signal: input.signal,
+      onStatus: input.onStatus,
+    });
+    const audioOut = outputs[0];
+    const statusText = typeof outputs[10] === 'string' ? outputs[10].trim() : '';
+    if (!audioOut) {
+      throw new Error(
+        friendlyGradioError(
+          statusText || 'ACE-Step 1.5 XL returned no audio.',
+          engine.shortLabel
+        )
+      );
+    }
+    return downloadAndFinalizeAudio({
+      audioItem: audioOut,
+      spaceHost: ACESTEP_XL_SPACE_HOST,
+      fallbackDuration: duration,
+      engineId: engine.id,
+      seedUsed,
+      details: promptUsed,
+      hfToken: input.hfToken,
+      signal: input.signal,
+      onStatus: input.onStatus,
+    });
+  }
+
+  if (engine.id === 'diffrhythm2') {
+    const lyrics = formatDiffRhythm2Lyrics(input.lyrics, Boolean(input.instrumental));
+    const seedInfo = parseSeedNumber(input.seed);
+    const promptUsed = input.instrumental
+      ? `${rawPrompt}, instrumental`
+      : rawPrompt;
+
+    const steps =
+      input.qualityMode === 'focused' ? 28 : input.qualityMode === 'expressive' ? 20 : 24;
+    const cfg =
+      input.qualityMode === 'focused' ? 2.0 : input.qualityMode === 'expressive' ? 1.3 : 1.6;
+    const solver = input.qualityMode === 'focused' ? 'midpoint' : 'euler';
+
+    // Exact 10-input array matching ASLP-lab/DiffRhythm2 fn_index=2 (state at index 1)
+    const args: unknown[] = [
+      lyrics, // 0: Lyrics
+      null, // 1: state
+      null, // 2: Audio Prompt
+      promptUsed.slice(0, 500), // 3: Text Prompt
+      seedInfo.hasExplicit ? seedInfo.num : 0, // 4: Seed
+      !seedInfo.hasExplicit, // 5: Randomize seed
+      steps, // 6: Diffusion Steps
+      cfg, // 7: CFG Strength
+      'mp3', // 8: Output Format
+      solver, // 9: ODE Solver
+    ];
+
+    const outputs = await runGradioQueue({
+      spaceHost: DIFFRHYTHM2_SPACE_HOST,
+      fnIndex: DIFFRHYTHM2_FN_INDEX,
+      data: args,
+      engineLabel: engine.shortLabel,
+      hfToken: input.hfToken,
+      signal: input.signal,
+      onStatus: input.onStatus,
+    });
+
+    return downloadAndFinalizeAudio({
+      audioItem: outputs[0],
+      spaceHost: DIFFRHYTHM2_SPACE_HOST,
+      fallbackDuration: 120,
+      engineId: engine.id,
+      seedUsed: seedInfo.text,
+      details: promptUsed,
+      hfToken: input.hfToken,
+      signal: input.signal,
+      onStatus: input.onStatus,
+    });
+  }
+
+  if (engine.id === 'yue2-3b') {
+    const lyrics = input.instrumental
+      ? '[intro]\n[instrumental]\n[outro]'
+      : input.lyrics.trim();
+    if (!lyrics) {
+      throw new Error('YuE2 needs lyrics with section tags like [Verse] and [Chorus].');
+    }
+    const seedInfo = parseSeedNumber(input.seed);
+    const seedNum = seedInfo.hasExplicit ? seedInfo.num : Math.floor(Math.random() * 999999);
+    const planningMode =
+      input.qualityMode === 'expressive' ? 'melody' : 'full';
+    const renderQuality = input.qualityMode === 'expressive' ? 16 : 32;
+    const promptUsed = input.instrumental
+      ? `${rawPrompt}, instrumental`
+      : rawPrompt;
+
+    // Exact 5-input array matching mrfakename/yue2-3b fn_index=1
+    const args: unknown[] = [
+      promptUsed.slice(0, 900), // 0: Style
+      lyrics.slice(0, 8000), // 1: Lyrics
+      planningMode, // 2: Symbolic planning ('full' | 'melody' | 'off')
+      renderQuality, // 3: Render quality (16 | 32 steps)
+      seedNum, // 4: Seed
+    ];
+
+    const outputs = await runGradioQueue({
+      spaceHost: YUE2_SPACE_HOST,
+      fnIndex: YUE2_FN_INDEX,
+      data: args,
+      engineLabel: engine.shortLabel,
+      hfToken: input.hfToken,
+      signal: input.signal,
+      onStatus: input.onStatus,
+    });
+
+    return downloadAndFinalizeAudio({
+      audioItem: outputs[0],
+      spaceHost: YUE2_SPACE_HOST,
+      fallbackDuration: 120,
+      engineId: engine.id,
+      seedUsed: String(seedNum),
+      details: promptUsed,
+      hfToken: input.hfToken,
+      signal: input.signal,
+      onStatus: input.onStatus,
+    });
+  }
+
+  // Fallback: HeartMuLa 3B (now encoded at 192 kbps MP3)
+  const lyrics = input.instrumental ? '[Instrumental]' : input.lyrics.trim();
+  const duration = Math.max(15, Math.min(180, Math.round(input.durationSeconds || 90)));
+  const tags = buildTagsString(rawPrompt, input.vocalLanguage, input.bpm, Boolean(input.instrumental));
+
+  let temperature = 1.0;
+  let topk = 50;
+  let cfgScale = 1.5;
+  if (input.qualityMode === 'expressive') {
+    temperature = 1.15;
+    topk = 65;
+    cfgScale = 1.3;
+  } else if (input.qualityMode === 'focused') {
+    temperature = 0.85;
+    topk = 40;
+    cfgScale = 1.9;
+  }
+
+  const outputs = await runGradioQueue({
+    spaceHost: HEARTMULA_SPACE_HOST,
+    fnIndex: HEARTMULA_FN_INDEX,
+    data: [lyrics, tags, duration, temperature, topk, cfgScale],
+    engineLabel: engine.shortLabel,
+    hfToken: input.hfToken,
+    signal: input.signal,
+    onStatus: input.onStatus,
+  });
+
+  return downloadAndFinalizeAudio({
+    audioItem: outputs[0],
+    spaceHost: HEARTMULA_SPACE_HOST,
+    fallbackDuration: duration,
+    engineId: 'heartmula',
     seedUsed: '-1',
     details: tags,
-  };
+    hfToken: input.hfToken,
+    signal: input.signal,
+    onStatus: input.onStatus,
+  });
 }

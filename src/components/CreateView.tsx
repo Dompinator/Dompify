@@ -20,13 +20,16 @@ import {
 } from 'lucide-react';
 import type { AiGeneratedSong, AudioTrack, UserProfile } from '../types/rds';
 import {
-  MUSIC_MODEL_PRESETS,
+  MUSIC_ENGINES,
+  QUALITY_MODE_PRESETS,
   STYLE_PRESETS,
   VOCAL_LANGUAGE_OPTIONS,
-  generateMusicWithHeartMuLa,
+  generateMusicWithAi,
+  getEngineOption,
   loadSavedHfToken,
   saveHfToken,
-  type MusicModelId,
+  type MusicEngineId,
+  type MusicQualityMode,
 } from '../lib/hfMusicGen';
 import { resolveAiSongAudioBlob } from '../services/rdsService';
 
@@ -109,12 +112,15 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [lyrics, setLyrics] = useState('');
   const [vocalLanguage, setVocalLanguage] = useState('sv');
   const [instrumental, setInstrumental] = useState(false);
-  const [modelId, setModelId] = useState<MusicModelId>('heartmula-standard');
-  const [durationSeconds, setDurationSeconds] = useState(90);
+  const [engineId, setEngineId] = useState<MusicEngineId>('acestep-xl-sft');
+  const [qualityMode, setQualityMode] = useState<MusicQualityMode>('balanced');
+  const [durationSeconds, setDurationSeconds] = useState(120);
   const [bpm, setBpm] = useState<number>(0);
   const [seed, setSeed] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [hfToken, setHfToken] = useState(() => loadSavedHfToken());
+
+  const activeEngine = useMemo(() => getEngineOption(engineId), [engineId]);
 
   // Generation status
   const [generating, setGenerating] = useState(false);
@@ -193,11 +199,12 @@ export const CreateView: React.FC<CreateViewProps> = ({
     abortRef.current = controller;
 
     try {
-      const result = await generateMusicWithHeartMuLa({
+      const result = await generateMusicWithAi({
+        engineId,
+        qualityMode,
         prompt: prompt.trim(),
         lyrics: lyrics.trim(),
         vocalLanguage,
-        modelId,
         durationSeconds,
         bpm,
         seed,
@@ -223,10 +230,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
         title: finalTitle,
         prompt: prompt.trim(),
         lyrics: instrumental ? '' : lyrics.trim(),
-        vocalLanguage: instrumental ? 'unknown' : vocalLanguage,
-        modelId,
+        vocalLanguage: instrumental ? 'unknown' : activeEngine.supportsLanguageSelect ? vocalLanguage : 'en',
+        modelId: result.modelId,
         durationSeconds: result.durationSeconds,
-        bpm,
+        bpm: activeEngine.supportsBpm ? bpm : 0,
         seed: result.seedUsed,
         blob: result.blob,
         fileName: result.fileName,
@@ -406,7 +413,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
             <span>Create AI Music</span>
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Powered by the free public HeartMuLa Hugging Face Space (supports Swedish &amp; multilingual lyrics).
+            Studio-grade open models on Hugging Face—led by <span className="text-emerald-300 font-semibold">ACE-Step 1.5 XL</span> (51 languages including Swedish), <span className="text-slate-200">DiffRhythm 2</span>, and <span className="text-slate-200">YuE2</span>.
             Press <span className="text-emerald-300 font-semibold">KEEP</span> on tracks you want to save—others delete after 24 hours.
           </p>
         </div>
@@ -416,10 +423,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* LEFT SECTION: Lyrics, Prompt & Settings */}
         <section className="lg:col-span-5 rounded-xl border border-emerald-500/20 bg-[#08100D]/90 p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-base font-bold text-white">Song Studio</h2>
-            <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-              HeartMuLa
+            <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 whitespace-nowrap">
+              {activeEngine.shortLabel}
             </span>
           </div>
 
@@ -437,6 +444,43 @@ export const CreateView: React.FC<CreateViewProps> = ({
           )}
 
           <form onSubmit={handleGenerate} className="space-y-4">
+            {/* AI Engine Selector */}
+            <div className="rounded-lg border border-emerald-500/20 bg-[#060C0A] p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-200">AI Model Engine</label>
+                <span className="text-[10px] font-medium text-emerald-300">{activeEngine.badge}</span>
+              </div>
+              <select
+                value={engineId}
+                onChange={(e) => {
+                  const nextId = e.target.value as MusicEngineId;
+                  setEngineId(nextId);
+                  const next = getEngineOption(nextId);
+                  if (durationSeconds < next.minDuration || durationSeconds > next.maxDuration) {
+                    setDurationSeconds(next.defaultDuration);
+                  }
+                }}
+                className="w-full rounded-lg border border-emerald-500/25 bg-[#050A08] px-3 py-2 text-xs font-medium text-white focus:outline-none focus:border-emerald-400"
+              >
+                {MUSIC_ENGINES.map((eng) => (
+                  <option key={eng.id} value={eng.id}>
+                    {eng.name} — {eng.badge}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-400 leading-relaxed">{activeEngine.description}</p>
+              {activeEngine.needsHfTokenHint && !hfToken.trim() && (
+                <p className="text-[11px] text-amber-300">
+                  Tip: Add a free Hugging Face token under Advanced Options so YuE2 passes ZeroGPU limits.
+                </p>
+              )}
+              {!activeEngine.bestForSwedish && vocalLanguage === 'sv' && !instrumental && (
+                <p className="text-[11px] text-amber-300">
+                  Heads up: {activeEngine.shortLabel} sings English best. For Swedish lyrics, ACE-Step 1.5 XL is recommended.
+                </p>
+              )}
+            </div>
+
             {/* Title */}
             <div>
               <label className="block text-xs font-medium text-slate-300 mb-1">
@@ -461,7 +505,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
                 <select
                   value={vocalLanguage}
                   onChange={(e) => setVocalLanguage(e.target.value)}
-                  disabled={instrumental}
+                  disabled={instrumental || !activeEngine.supportsLanguageSelect}
                   className="w-full rounded-lg border border-emerald-500/25 bg-[#050A08] px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-400 disabled:opacity-50"
                 >
                   {VOCAL_LANGUAGE_OPTIONS.map((opt) => (
@@ -470,6 +514,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
                     </option>
                   ))}
                 </select>
+                {!activeEngine.supportsLanguageSelect && !instrumental && (
+                  <p className="text-[10px] text-slate-500 mt-1">Auto-detected from lyrics (best in English)</p>
+                )}
               </div>
 
               <div className="flex flex-col justify-end">
@@ -546,39 +593,49 @@ export const CreateView: React.FC<CreateViewProps> = ({
               </div>
             )}
 
-            {/* Duration Slider & Model */}
+            {/* Duration Slider & Quality Mode */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs font-medium text-slate-300">Duration</label>
                   <span className="text-xs font-semibold text-emerald-300">
-                    {formatDuration(durationSeconds)} ({durationSeconds}s)
+                    {activeEngine.supportsDuration
+                      ? `${formatDuration(durationSeconds)} (${durationSeconds}s)`
+                      : 'Auto (~2:00)'}
                   </span>
                 </div>
-                <input
-                  type="range"
-                  min={30}
-                  max={180}
-                  step={5}
-                  value={durationSeconds}
-                  onChange={(e) => setDurationSeconds(Number(e.target.value))}
-                  className="w-full accent-emerald-400"
-                />
-                <div className="flex justify-between text-[10px] text-slate-500 mt-0.5">
-                  <span>30s</span>
-                  <span>60s+ to publish</span>
-                  <span>3:00</span>
-                </div>
+                {activeEngine.supportsDuration ? (
+                  <>
+                    <input
+                      type="range"
+                      min={activeEngine.minDuration}
+                      max={activeEngine.maxDuration}
+                      step={5}
+                      value={durationSeconds}
+                      onChange={(e) => setDurationSeconds(Number(e.target.value))}
+                      className="w-full accent-emerald-400"
+                    />
+                    <div className="flex justify-between text-[10px] text-slate-500 mt-0.5">
+                      <span>{activeEngine.minDuration}s</span>
+                      <span>60s+ to publish</span>
+                      <span>{formatDuration(activeEngine.maxDuration)}</span>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-slate-500 rounded-lg border border-emerald-500/15 bg-[#050A08] px-2.5 py-2">
+                    Length follows your lyrics structure automatically.
+                  </p>
+                )}
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Style Mode</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">Quality Preset</label>
                 <select
-                  value={modelId}
-                  onChange={(e) => setModelId(e.target.value as MusicModelId)}
+                  value={qualityMode}
+                  onChange={(e) => setQualityMode(e.target.value as MusicQualityMode)}
                   className="w-full rounded-lg border border-emerald-500/25 bg-[#050A08] px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-400"
                 >
-                  {MUSIC_MODEL_PRESETS.map((m) => (
+                  {QUALITY_MODE_PRESETS.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.label} — {m.hint}
                     </option>
@@ -635,7 +692,8 @@ export const CreateView: React.FC<CreateViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-400 mb-1">
-                      Optional Hugging Face Token <span className="text-slate-500">(saved in browser only, helps if free GPU limit is hit)</span>
+                      Optional Hugging Face Token{' '}
+                      <span className="text-slate-500">(saved in browser only—unlocks more ZeroGPU quota &amp; YuE2 Studio)</span>
                     </label>
                     <input
                       type="password"
@@ -649,6 +707,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
                       className="w-full rounded border border-emerald-500/25 bg-[#050A08] px-2.5 py-1.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-400"
                     />
                   </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Audio is saved as native MP3 (or 192 kbps MP3 for WAV outputs). Free ZeroGPU Spaces share daily limits across users; for unlimited queue-free Swedish ACE-Step 1.5 XL (~$0.005–$0.012/song), you can later connect a deAPI or fal.ai proxy.
+                  </p>
                 </div>
               )}
             </div>
@@ -861,6 +922,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
                           <span>{formatDuration(song.durationSeconds)}</span>
                           <span>·</span>
                           <span className="uppercase">{song.vocalLanguage}</span>
+                          <span>·</span>
+                          <span>
+                            {MUSIC_ENGINES.find((e) => e.id === song.modelId)?.shortLabel || song.modelId}
+                          </span>
                           <span>·</span>
                           <span>{formatFileSize(song.fileSizeBytes)}</span>
                           <span>·</span>
